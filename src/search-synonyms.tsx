@@ -3,16 +3,20 @@ import {
   ActionPanel,
   Icon,
   List,
+  environment,
   showToast,
   Toast,
 } from "@raycast/api";
 import { useEffect, useState } from "react";
 import { fetchSynonyms, Synonym } from "./datamuse";
+import { downloadMoby, isDownloaded, offlineSynonyms } from "./moby";
 
 export default function SearchSynonyms() {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Synonym[]>([]);
   const [isLoading, setLoading] = useState(false);
+  const [isOffline, setOffline] = useState(false);
+  const dir = environment.supportPath;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -20,13 +24,19 @@ export default function SearchSynonyms() {
       setLoading(true);
       try {
         setResults(await fetchSynonyms(query, controller.signal));
+        setOffline(false);
       } catch (error) {
         if (controller.signal.aborted) return;
-        await showToast({
-          style: Toast.Style.Failure,
-          title: "Lookup failed",
-          message: String(error),
-        });
+        if (await isDownloaded(dir)) {
+          setResults(await offlineSynonyms(query, dir));
+          setOffline(true);
+        } else {
+          await showToast({
+            style: Toast.Style.Failure,
+            title: "Lookup failed",
+            message: `${error} — download the offline thesaurus to search without a connection`,
+          });
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -38,11 +48,41 @@ export default function SearchSynonyms() {
     };
   }, [query]);
 
+  async function download() {
+    const toast = await showToast({
+      style: Toast.Style.Animated,
+      title: "Downloading offline thesaurus…",
+    });
+    try {
+      await downloadMoby(dir);
+      toast.style = Toast.Style.Success;
+      toast.title = "Offline thesaurus ready";
+    } catch (error) {
+      toast.style = Toast.Style.Failure;
+      toast.title = "Download failed";
+      toast.message = String(error);
+    }
+  }
+
+  const actions = (word?: string) => (
+    <ActionPanel>
+      {word && <Action.Paste content={word} />}
+      {word && <Action.CopyToClipboard content={word} />}
+      <Action
+        title="Download Offline Thesaurus"
+        icon={Icon.Download}
+        onAction={download}
+      />
+    </ActionPanel>
+  );
+
   return (
     <List
       isLoading={isLoading}
       onSearchTextChange={setQuery}
-      searchBarPlaceholder="Search synonyms…"
+      searchBarPlaceholder={
+        isOffline ? "Search synonyms (offline)…" : "Search synonyms…"
+      }
       throttle={false}
     >
       <List.EmptyView
@@ -50,17 +90,18 @@ export default function SearchSynonyms() {
           query.trim() ? "No synonyms found" : "Type a word to find synonyms"
         }
         icon={Icon.MagnifyingGlass}
+        actions={actions()}
       />
       {results.map((synonym) => (
         <List.Item
           key={synonym.word}
           title={synonym.word}
-          actions={
-            <ActionPanel>
-              <Action.Paste content={synonym.word} />
-              <Action.CopyToClipboard content={synonym.word} />
-            </ActionPanel>
+          accessories={
+            isOffline
+              ? [{ icon: Icon.HardDrive, tooltip: "Offline" }]
+              : undefined
           }
+          actions={actions(synonym.word)}
         />
       ))}
     </List>
