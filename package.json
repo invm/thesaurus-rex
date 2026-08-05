@@ -14,9 +14,27 @@
   "license": "MIT",
   "commands": [
     {
+      "name": "look-up-word",
+      "title": "Look up Word",
+      "description": "Synonyms, antonyms and definitions for a word",
+      "mode": "view"
+    },
+    {
       "name": "search-synonyms",
       "title": "Search Synonyms",
-      "description": "Look up synonyms, antonyms and definitions offline",
+      "description": "Find synonyms for a word",
+      "mode": "view"
+    },
+    {
+      "name": "search-antonyms",
+      "title": "Search Antonyms",
+      "description": "Find antonyms for a word",
+      "mode": "view"
+    },
+    {
+      "name": "define-word",
+      "title": "Define Word",
+      "description": "Look up definitions for a word",
       "mode": "view"
     },
     {

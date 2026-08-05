@@ -145,7 +145,12 @@ export async function buildFromStaging(
     lemma: string;
     value: string;
   }>;
-  const definitions = await insertEntries(db, "def", grouped(definitionRows));
+  const definitions = await insertEntries(
+    db,
+    "def",
+    "wordnet",
+    grouped(definitionRows),
+  );
 
   // words sharing a synset are genuine synonyms — this is what ranks above Moby
   const synonymRows = db
@@ -156,7 +161,12 @@ export async function buildFromStaging(
         ORDER BY a.lemma`,
     )
     .iterate() as Iterable<{ lemma: string; value: string }>;
-  const synonyms = await insertEntries(db, "wns", grouped(synonymRows));
+  const synonyms = await insertEntries(
+    db,
+    "syn",
+    "wordnet",
+    grouped(synonymRows),
+  );
 
   const antonymRows = db
     .prepare(
@@ -166,7 +176,12 @@ export async function buildFromStaging(
         ORDER BY a.lemma`,
     )
     .iterate() as Iterable<{ lemma: string; value: string }>;
-  const antonyms = await insertEntries(db, "ant", grouped(antonymRows));
+  const antonyms = await insertEntries(
+    db,
+    "ant",
+    "wordnet",
+    grouped(antonymRows),
+  );
 
   db.exec(DROP_STAGING);
   // staging leaves ~25MB of free pages behind; VACUUM hands them back to the disk
@@ -204,6 +219,6 @@ export async function ingestOewn(
   setMeta(db, "oewn:downloaded", new Date().toISOString());
   setMeta(db, "def:entries", String(counts.definitions));
   setMeta(db, "ant:entries", String(counts.antonyms));
-  setMeta(db, "wns:entries", String(counts.synonyms));
+  setMeta(db, "wordnet:entries", String(counts.synonyms));
   return counts;
 }

@@ -43,10 +43,11 @@ export async function ingestMoby(
   const count = await insertEntries(
     db,
     "syn",
+    "moby",
     mobyEntries(response.body, onBytes),
   );
-  setMeta(db, "syn:source", MOBY_URL);
-  setMeta(db, "syn:downloaded", new Date().toISOString());
-  setMeta(db, "syn:entries", String(count));
+  setMeta(db, "moby:source", MOBY_URL);
+  setMeta(db, "moby:downloaded", new Date().toISOString());
+  setMeta(db, "moby:entries", String(count));
   return count;
 }

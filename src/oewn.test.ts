@@ -58,6 +58,8 @@ const FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
   </Lexicon>
 </LexicalResource>`;
 
+const values = (entries: { value: string }[]) => entries.map((e) => e.value);
+
 async function ingestFixture() {
   const dir = await mkdtemp(join(tmpdir(), "trex-oewn-"));
   const db = openDb(dbPath(dir));
@@ -75,15 +77,15 @@ test("unescapeXml handles named and numeric entities", () => {
 test("definitions land per lemma, first wording per synset, POS tagged", async () => {
   const { db, counts } = await ingestFixture();
   assert.equal(counts.definitions, 4);
-  assert.deepEqual(lookup(db, "good", "def"), [
+  assert.deepEqual(values(lookup(db, "good", "def")), [
     "a\thaving desirable qualities",
     "a\tmorally admirable",
   ]);
-  assert.deepEqual(lookup(db, "'hood", "def"), [
+  assert.deepEqual(values(lookup(db, "'hood", "def")), [
     "n\ta neighborhood & its people",
   ]);
   assert.deepEqual(
-    lookup(db, "execute", "def"),
+    values(lookup(db, "execute", "def")),
     ["v\tcarry out or perform an action"],
     "senses with a subcat attribute are not dropped",
   );
@@ -92,14 +94,18 @@ test("definitions land per lemma, first wording per synset, POS tagged", async (
 test("antonyms resolve through sense ids, both directions, ignoring other relations", async () => {
   const { db, counts } = await ingestFixture();
   assert.equal(counts.antonyms, 2);
-  assert.deepEqual(lookup(db, "good", "ant"), ["bad"]);
+  assert.deepEqual(values(lookup(db, "good", "ant")), ["bad"]);
   assert.deepEqual(
-    lookup(db, "bad", "ant"),
+    values(lookup(db, "bad", "ant")),
     ["good"],
     "forward reference resolved",
   );
-  assert.deepEqual(lookup(db, "awful", "ant"), [], "similar is not an antonym");
-  assert.deepEqual(lookup(db, "'hood", "ant"), []);
+  assert.deepEqual(
+    values(lookup(db, "awful", "ant")),
+    [],
+    "similar is not an antonym",
+  );
+  assert.deepEqual(values(lookup(db, "'hood", "ant")), []);
 });
 
 test("staging tables are dropped once the entries are built", async () => {

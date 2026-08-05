@@ -1,10 +1,17 @@
 // Offline store: one SQLite DB at environment.supportPath, per #7.
-// Dataset-agnostic — Moby fills kind='syn', OEWN will fill 'ant' and 'def'.
+// Dataset-agnostic — a dictionary is just another `source`, so adding one is data, not code.
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
-// "wns" is WordNet synset co-membership: true synonyms, unlike Moby's loose associations
-export type Kind = "syn" | "wns" | "ant" | "def";
+export type Kind = "syn" | "ant" | "def";
+
+/** Every dictionary the store knows about, in the order results should be shown. */
+export const SOURCES = {
+  wordnet: "Open English WordNet",
+  moby: "Moby Thesaurus II",
+} as const;
+
+export type Source = keyof typeof SOURCES;
 
 export const DB_NAME = "offline.db";
 
@@ -12,8 +19,9 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS entries (
     headword TEXT NOT NULL,
     kind     TEXT NOT NULL,
+    source   TEXT NOT NULL,
     payload  TEXT NOT NULL,
-    PRIMARY KEY (headword, kind)
+    PRIMARY KEY (headword, kind, source)
   ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
@@ -42,25 +50,30 @@ export function getMeta(db: DatabaseSync, key: string): string | undefined {
 }
 
 /**
- * Replaces every row of one kind, in one transaction — a download that dies halfway
- * rolls back to the previous dataset and leaves the other kinds untouched.
+ * Replaces every row of one kind from one source, in a single transaction — a download
+ * that dies halfway rolls back and leaves the other kinds and dictionaries untouched.
  */
 export async function insertEntries(
   db: DatabaseSync,
   kind: Kind,
+  source: Source,
   rows:
     | AsyncIterable<[headword: string, payload: string[]]>
     | Iterable<[headword: string, payload: string[]]>,
 ): Promise<number> {
   const insert = db.prepare(
-    "INSERT INTO entries (headword, kind, payload) VALUES (?, ?, ?) ON CONFLICT(headword, kind) DO UPDATE SET payload = excluded.payload",
+    `INSERT INTO entries (headword, kind, source, payload) VALUES (?, ?, ?, ?)
+       ON CONFLICT(headword, kind, source) DO UPDATE SET payload = excluded.payload`,
   );
   let count = 0;
   db.exec("BEGIN");
   try {
-    db.prepare("DELETE FROM entries WHERE kind = ?").run(kind);
+    db.prepare("DELETE FROM entries WHERE kind = ? AND source = ?").run(
+      kind,
+      source,
+    );
     for await (const [headword, payload] of rows) {
-      insert.run(headword.toLowerCase(), kind, JSON.stringify(payload));
+      insert.run(headword.toLowerCase(), kind, source, JSON.stringify(payload));
       count++;
     }
     db.exec("COMMIT");
@@ -71,52 +84,63 @@ export async function insertEntries(
   return count;
 }
 
+/** One result, carrying the dictionary it came from so the UI can label the row. */
+export type Entry = { value: string; source: Source };
+
 // Longest suffix first, so "running" tries "runn" before "runnin" would ever match wrongly.
 const SUFFIXES = ["ings", "edly", "ing", "ies", "ied", "es", "ed", "ly", "s"];
 
 /**
- * Exact match, then a DB-validated suffix strip for inflected forms (#7).
- * Only strips when the shortened form actually exists, so "bus" never becomes "bu".
+ * Exact match across every dictionary, then a DB-validated suffix strip for inflected
+ * forms (#7). Only strips when the shortened form actually exists, so "bus" never
+ * becomes "bu". Sources come back in SOURCES order.
  */
 export function lookup(
   db: DatabaseSync,
   headword: string,
   kind: Kind,
-): string[] {
+): Entry[] {
   const query = headword.trim().toLowerCase();
   if (!query) return [];
   const select = db.prepare(
-    "SELECT payload FROM entries WHERE headword = ? AND kind = ?",
+    "SELECT source, payload FROM entries WHERE headword = ? AND kind = ?",
   );
   const read = (word: string) =>
-    (select.get(word, kind) as { payload: string } | undefined)?.payload;
+    select.all(word, kind) as { source: Source; payload: string }[];
 
-  const exact = read(query);
-  if (exact) return JSON.parse(exact);
-
-  for (const suffix of SUFFIXES) {
-    if (!query.endsWith(suffix) || query.length - suffix.length < 3) continue;
-    const stem = query.slice(0, -suffix.length);
-    // "running" -> "runn" is junk, but "runn" + doubled-consonant undo gives "run"
-    for (const candidate of [
-      stem,
-      undoubleConsonant(stem),
-      stem + "e",
-      stem + "y",
-    ]) {
-      const hit = candidate && read(candidate);
-      if (hit) return JSON.parse(hit);
+  let rows = read(query);
+  if (rows.length === 0) {
+    outer: for (const suffix of SUFFIXES) {
+      if (!query.endsWith(suffix) || query.length - suffix.length < 3) continue;
+      const stem = query.slice(0, -suffix.length);
+      // "running" -> "runn" is junk, but undoubling the consonant gives "run"
+      for (const candidate of [
+        stem,
+        undoubleConsonant(stem),
+        stem + "e",
+        stem + "y",
+      ]) {
+        if (!candidate) continue;
+        rows = read(candidate);
+        if (rows.length > 0) break outer;
+      }
     }
   }
-  return [];
+
+  const order = Object.keys(SOURCES) as Source[];
+  return rows
+    .sort((a, b) => order.indexOf(a.source) - order.indexOf(b.source))
+    .flatMap(({ source, payload }) =>
+      (JSON.parse(payload) as string[]).map((value) => ({ value, source })),
+    );
 }
 
 /**
- * Moby lists loose associations alphabetically, so "run" opens on "Brownian movement".
- * Words whose own entry lists `headword` back are the tight ones, so they rank first;
- * the rest keep alphabetical order, case-insensitively this time.
+ * Moby lists loose associations alphabetically, so "run" would open on "Brownian
+ * movement". Words whose own Moby entry lists `headword` back are the tight ones and
+ * rank first; the rest stay alphabetical, case-insensitively this time.
  */
-export function rankByMutualEntry(
+export function rankMoby(
   db: DatabaseSync,
   headword: string,
   candidates: string[],
@@ -124,11 +148,12 @@ export function rankByMutualEntry(
   if (candidates.length === 0) return candidates;
   const query = headword.trim().toLowerCase();
   const placeholders = candidates.map(() => "?").join(",");
-  // one indexed scan of the candidates' own rows — no JSON parsing in JS
+  // one indexed pass over the candidates' own rows — no JSON parsing in JS
   const rows = db
     .prepare(
       `SELECT headword FROM entries
-        WHERE kind = 'syn' AND headword IN (${placeholders}) AND payload LIKE ?`,
+        WHERE kind = 'syn' AND source = 'moby'
+          AND headword IN (${placeholders}) AND payload LIKE ?`,
     )
     .all(...candidates.map((word) => word.toLowerCase()), `%"${query}"%`) as {
     headword: string;

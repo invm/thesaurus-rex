@@ -9,9 +9,11 @@ import {
   insertEntries,
   lookup,
   openDb,
-  rankByMutualEntry,
+  rankMoby,
   setMeta,
 } from "./db.ts";
+
+const values = (entries: { value: string }[]) => entries.map((e) => e.value);
 
 async function freshDb() {
   const dir = await mkdtemp(join(tmpdir(), "trex-db-"));
@@ -20,48 +22,56 @@ async function freshDb() {
 
 test("entries round-trip through the store", async () => {
   const db = await freshDb();
-  const count = await insertEntries(db, "syn", [
+  const count = await insertEntries(db, "syn", "moby", [
     ["Big", ["large", "ample"]],
     ["run", ["sprint"]],
   ]);
   assert.equal(count, 2);
-  assert.deepEqual(lookup(db, "big", "syn"), ["large", "ample"]);
-  assert.deepEqual(lookup(db, "  BIG ", "syn"), ["large", "ample"]);
-  assert.deepEqual(lookup(db, "missing", "syn"), []);
-  assert.deepEqual(lookup(db, "", "syn"), []);
+  assert.deepEqual(values(lookup(db, "big", "syn")), ["large", "ample"]);
+  assert.deepEqual(values(lookup(db, "  BIG ", "syn")), ["large", "ample"]);
+  assert.deepEqual(values(lookup(db, "missing", "syn")), []);
+  assert.deepEqual(values(lookup(db, "", "syn")), []);
 });
 
 test("kinds do not collide, and a rebuild replaces only its own kind", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", [["run", ["sprint"]]]);
-  await insertEntries(db, "ant", [["run", ["walk"]]]);
-  assert.deepEqual(lookup(db, "run", "ant"), ["walk"]);
+  await insertEntries(db, "syn", "moby", [["run", ["sprint"]]]);
+  await insertEntries(db, "ant", "moby", [["run", ["walk"]]]);
+  assert.deepEqual(values(lookup(db, "run", "ant")), ["walk"]);
 
-  await insertEntries(db, "syn", [["run", ["dash"]]]);
-  assert.deepEqual(lookup(db, "run", "syn"), ["dash"], "syn replaced");
-  assert.deepEqual(lookup(db, "run", "ant"), ["walk"], "ant untouched");
+  await insertEntries(db, "syn", "moby", [["run", ["dash"]]]);
+  assert.deepEqual(values(lookup(db, "run", "syn")), ["dash"], "syn replaced");
+  assert.deepEqual(values(lookup(db, "run", "ant")), ["walk"], "ant untouched");
 });
 
 test("a failed ingest rolls back to the previous dataset", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", [["run", ["sprint"]]]);
+  await insertEntries(db, "syn", "moby", [["run", ["sprint"]]]);
 
   async function* dies(): AsyncGenerator<[string, string[]]> {
     yield ["walk", ["stroll"]];
     throw new Error("connection died");
   }
   await assert.rejects(
-    () => insertEntries(db, "syn", dies()),
+    () => insertEntries(db, "syn", "moby", dies()),
     /connection died/,
   );
 
-  assert.deepEqual(lookup(db, "run", "syn"), ["sprint"], "old data survives");
-  assert.deepEqual(lookup(db, "walk", "syn"), [], "partial data discarded");
+  assert.deepEqual(
+    values(lookup(db, "run", "syn")),
+    ["sprint"],
+    "old data survives",
+  );
+  assert.deepEqual(
+    values(lookup(db, "walk", "syn")),
+    [],
+    "partial data discarded",
+  );
 });
 
 test("suffix strip only fires when the stem is really in the DB", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", [
+  await insertEntries(db, "syn", "moby", [
     ["run", ["sprint"]],
     ["carry", ["bear"]],
     ["bus", ["coach"]],
@@ -69,19 +79,19 @@ test("suffix strip only fires when the stem is really in the DB", async () => {
   ]);
 
   assert.deepEqual(
-    lookup(db, "running", "syn"),
+    values(lookup(db, "running", "syn")),
     ["sprint"],
     "doubled consonant undone",
   );
-  assert.deepEqual(lookup(db, "runs", "syn"), ["sprint"]);
-  assert.deepEqual(lookup(db, "carries", "syn"), ["bear"], "ies -> y");
+  assert.deepEqual(values(lookup(db, "runs", "syn")), ["sprint"]);
+  assert.deepEqual(values(lookup(db, "carries", "syn")), ["bear"], "ies -> y");
   assert.deepEqual(
-    lookup(db, "gliding", "syn"),
+    values(lookup(db, "gliding", "syn")),
     ["slide"],
     "silent e restored",
   );
   assert.deepEqual(
-    lookup(db, "bus", "syn"),
+    values(lookup(db, "bus", "syn")),
     ["coach"],
     "exact match wins over stripping to 'bu'",
   );
@@ -89,7 +99,7 @@ test("suffix strip only fires when the stem is really in the DB", async () => {
 
 test("mutual entries rank above one-way associations", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", [
+  await insertEntries(db, "syn", "moby", [
     ["run", ["Brownian movement", "sprint", "Zeitgeist", "dash"]],
     ["sprint", ["run", "dash"]],
     ["dash", ["run"]],
@@ -98,7 +108,7 @@ test("mutual entries rank above one-way associations", async () => {
   ]);
 
   assert.deepEqual(
-    rankByMutualEntry(db, "run", lookup(db, "run", "syn")),
+    rankMoby(db, "run", values(lookup(db, "run", "syn"))),
     ["dash", "sprint", "Brownian movement", "Zeitgeist"],
     "mutual first, then the rest, both case-insensitively alphabetical",
   );
@@ -106,9 +116,9 @@ test("mutual entries rank above one-way associations", async () => {
 
 test("ranking survives words with no entry of their own", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", [["run", ["gallop"]]]);
-  assert.deepEqual(rankByMutualEntry(db, "run", ["gallop"]), ["gallop"]);
-  assert.deepEqual(rankByMutualEntry(db, "run", []), []);
+  await insertEntries(db, "syn", "moby", [["run", ["gallop"]]]);
+  assert.deepEqual(rankMoby(db, "run", ["gallop"]), ["gallop"]);
+  assert.deepEqual(rankMoby(db, "run", []), []);
 });
 
 test("meta survives and overwrites", async () => {
