@@ -255,5 +255,5 @@ function emptyDescription(query: string, hasData: boolean): string | undefined {
   if (hasData) return undefined;
   return query.trim()
     ? "Searches use the Datamuse API and need a connection. Press ⌘K to download the offline data."
-    : `Synonyms come from the Datamuse API over the network. Want synonyms, antonyms and definitions without a connection? Press ⌘K to download the offline data — a one-time ${mb(TOTAL_BYTES)} MB download that takes about 80 MB on this Mac and can be deleted any time. Nothing is downloaded until you ask.`;
+    : `Synonyms come from the Datamuse API, so this needs a connection.\n\nWant to work offline? Press ⌘K — a one-time ${mb(TOTAL_BYTES)} MB download, deletable any time.`;
 }
