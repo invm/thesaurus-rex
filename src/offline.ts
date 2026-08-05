@@ -5,8 +5,9 @@ import { rm } from "node:fs/promises";
 import type { Synonym } from "./datamuse.ts";
 import { dbPath, getMeta, lookup, openDb } from "./db.ts";
 import { ingestMoby, MOBY_BYTES } from "./moby.ts";
+import { ingestOewn, OEWN_BYTES, splitDefinition } from "./oewn.ts";
 
-export { MOBY_BYTES };
+export { MOBY_BYTES, OEWN_BYTES };
 
 let handle: DatabaseSync | undefined;
 
@@ -42,12 +43,33 @@ export function offlineSynonyms(word: string, dir: string): Synonym[] {
   }));
 }
 
+export function offlineAntonyms(word: string, dir: string): string[] {
+  return lookup(db(dir), word, "ant");
+}
+
+export function offlineDefinitions(
+  word: string,
+  dir: string,
+): { pos: string; text: string }[] {
+  return lookup(db(dir), word, "def").map(splitDefinition);
+}
+
+export const TOTAL_BYTES = MOBY_BYTES + OEWN_BYTES;
+
+/** Both datasets in one operation — partial offline data would be worse than none. */
 export async function downloadDatasets(
   dir: string,
   onBytes?: (bytes: number) => void,
   signal?: AbortSignal,
-): Promise<number> {
-  return ingestMoby(db(dir), signal, onBytes);
+): Promise<{ synonyms: number; antonyms: number; definitions: number }> {
+  const handle = db(dir);
+  const synonyms = await ingestMoby(handle, signal, (bytes) =>
+    onBytes?.(bytes),
+  );
+  const rest = await ingestOewn(handle, signal, (bytes) =>
+    onBytes?.(MOBY_BYTES + bytes),
+  );
+  return { synonyms, ...rest };
 }
 
 /** Disabling offline mode deletes the DB, per #7. */
