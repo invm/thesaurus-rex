@@ -9,6 +9,7 @@ import {
   insertEntries,
   lookup,
   openDb,
+  rankByMutualEntry,
   setMeta,
 } from "./db.ts";
 
@@ -84,6 +85,30 @@ test("suffix strip only fires when the stem is really in the DB", async () => {
     ["coach"],
     "exact match wins over stripping to 'bu'",
   );
+});
+
+test("mutual entries rank above one-way associations", async () => {
+  const db = await freshDb();
+  await insertEntries(db, "syn", [
+    ["run", ["Brownian movement", "sprint", "Zeitgeist", "dash"]],
+    ["sprint", ["run", "dash"]],
+    ["dash", ["run"]],
+    ["brownian movement", ["drift"]], // does not list run back
+    ["zeitgeist", ["spirit"]],
+  ]);
+
+  assert.deepEqual(
+    rankByMutualEntry(db, "run", lookup(db, "run", "syn")),
+    ["dash", "sprint", "Brownian movement", "Zeitgeist"],
+    "mutual first, then the rest, both case-insensitively alphabetical",
+  );
+});
+
+test("ranking survives words with no entry of their own", async () => {
+  const db = await freshDb();
+  await insertEntries(db, "syn", [["run", ["gallop"]]]);
+  assert.deepEqual(rankByMutualEntry(db, "run", ["gallop"]), ["gallop"]);
+  assert.deepEqual(rankByMutualEntry(db, "run", []), []);
 });
 
 test("meta survives and overwrites", async () => {

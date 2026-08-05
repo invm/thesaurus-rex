@@ -134,7 +134,7 @@ function* grouped(
 /** Resolves the staged rows into `entries` and drops the staging tables. */
 export async function buildFromStaging(
   db: DatabaseSync,
-): Promise<{ definitions: number; antonyms: number }> {
+): Promise<{ definitions: number; antonyms: number; synonyms: number }> {
   const definitionRows = db
     .prepare(
       `SELECT s.lemma AS lemma, s.pos || ? || d.text AS value
@@ -146,6 +146,17 @@ export async function buildFromStaging(
     value: string;
   }>;
   const definitions = await insertEntries(db, "def", grouped(definitionRows));
+
+  // words sharing a synset are genuine synonyms — this is what ranks above Moby
+  const synonymRows = db
+    .prepare(
+      `SELECT a.lemma AS lemma, b.lemma AS value
+         FROM stage_sense a JOIN stage_sense b ON b.synset = a.synset
+        WHERE b.lemma <> a.lemma
+        ORDER BY a.lemma`,
+    )
+    .iterate() as Iterable<{ lemma: string; value: string }>;
+  const synonyms = await insertEntries(db, "wns", grouped(synonymRows));
 
   const antonymRows = db
     .prepare(
@@ -160,7 +171,7 @@ export async function buildFromStaging(
   db.exec(DROP_STAGING);
   // staging leaves ~25MB of free pages behind; VACUUM hands them back to the disk
   db.exec("VACUUM");
-  return { definitions, antonyms };
+  return { definitions, antonyms, synonyms };
 }
 
 /** Splits a stored definition back into its POS tag and text. */
@@ -173,7 +184,7 @@ export async function ingestOewn(
   db: DatabaseSync,
   signal?: AbortSignal,
   onBytes?: (bytes: number) => void,
-): Promise<{ definitions: number; antonyms: number }> {
+): Promise<{ definitions: number; antonyms: number; synonyms: number }> {
   const response = await fetch(OEWN_URL, { signal });
   if (!response.ok || !response.body)
     throw new Error(`WordNet download failed (${response.status})`);
@@ -193,5 +204,6 @@ export async function ingestOewn(
   setMeta(db, "oewn:downloaded", new Date().toISOString());
   setMeta(db, "def:entries", String(counts.definitions));
   setMeta(db, "ant:entries", String(counts.antonyms));
+  setMeta(db, "wns:entries", String(counts.synonyms));
   return counts;
 }

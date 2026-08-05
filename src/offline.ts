@@ -2,7 +2,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dbPath, getMeta, lookup, openDb } from "./db.ts";
+import { dbPath, getMeta, lookup, openDb, rankByMutualEntry } from "./db.ts";
 import { ingestMoby, MOBY_BYTES } from "./moby.ts";
 import { ingestOewn, OEWN_BYTES, splitDefinition } from "./oewn.ts";
 
@@ -31,10 +31,16 @@ export function offlineStatus(
   };
 }
 
-// ponytail: Moby stores synonyms alphabetically, so this order is alphabetical, not
-// relevance — fine for a flat list, wrong the moment #11's "top 3 per section" lands.
+/**
+ * WordNet synset co-members first — those are true synonyms. Moby follows for breadth,
+ * with its loose associations ranked by whether they list the word back.
+ */
 export function offlineSynonyms(word: string, dir: string): string[] {
-  return lookup(db(dir), word, "syn");
+  const handle = db(dir);
+  const tight = lookup(handle, word, "wns");
+  const seen = new Set(tight.map((entry) => entry.toLowerCase()));
+  const loose = rankByMutualEntry(handle, word, lookup(handle, word, "syn"));
+  return [...tight, ...loose.filter((entry) => !seen.has(entry.toLowerCase()))];
 }
 
 export function offlineAntonyms(word: string, dir: string): string[] {
@@ -57,13 +63,16 @@ export async function downloadDatasets(
   signal?: AbortSignal,
 ): Promise<{ synonyms: number; antonyms: number; definitions: number }> {
   const handle = db(dir);
-  const synonyms = await ingestMoby(handle, signal, (bytes) =>
-    onBytes?.(bytes),
-  );
-  const rest = await ingestOewn(handle, signal, (bytes) =>
+  const moby = await ingestMoby(handle, signal, (bytes) => onBytes?.(bytes));
+  const oewn = await ingestOewn(handle, signal, (bytes) =>
     onBytes?.(MOBY_BYTES + bytes),
   );
-  return { synonyms, ...rest };
+  // "synonyms" is the headword count shown to the user, and Moby is the wider of the two
+  return {
+    synonyms: moby,
+    antonyms: oewn.antonyms,
+    definitions: oewn.definitions,
+  };
 }
 
 /** Disabling offline mode deletes the DB, per #7. */

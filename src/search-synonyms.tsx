@@ -47,11 +47,6 @@ export default function SearchSynonyms() {
     <ActionPanel>
       {word && <Action.Paste content={word} />}
       {word && <Action.CopyToClipboard content={word} />}
-      <Action.Open
-        title="Manage Dictionaries"
-        icon={Icon.Gear}
-        target="raycast://extensions/invm/thesaurus-rex/manage-dictionaries"
-      />
     </ActionPanel>
   );
 

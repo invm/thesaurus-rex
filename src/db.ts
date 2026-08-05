@@ -3,7 +3,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
-export type Kind = "syn" | "ant" | "def";
+// "wns" is WordNet synset co-membership: true synonyms, unlike Moby's loose associations
+export type Kind = "syn" | "wns" | "ant" | "def";
 
 export const DB_NAME = "offline.db";
 
@@ -108,6 +109,40 @@ export function lookup(
     }
   }
   return [];
+}
+
+/**
+ * Moby lists loose associations alphabetically, so "run" opens on "Brownian movement".
+ * Words whose own entry lists `headword` back are the tight ones, so they rank first;
+ * the rest keep alphabetical order, case-insensitively this time.
+ */
+export function rankByMutualEntry(
+  db: DatabaseSync,
+  headword: string,
+  candidates: string[],
+): string[] {
+  if (candidates.length === 0) return candidates;
+  const query = headword.trim().toLowerCase();
+  const placeholders = candidates.map(() => "?").join(",");
+  // one indexed scan of the candidates' own rows — no JSON parsing in JS
+  const rows = db
+    .prepare(
+      `SELECT headword FROM entries
+        WHERE kind = 'syn' AND headword IN (${placeholders}) AND payload LIKE ?`,
+    )
+    .all(...candidates.map((word) => word.toLowerCase()), `%"${query}"%`) as {
+    headword: string;
+  }[];
+
+  const mutual = new Set(rows.map((row) => row.headword));
+  const byName = (a: string, b: string) =>
+    a.toLowerCase().localeCompare(b.toLowerCase());
+  return [
+    ...candidates.filter((word) => mutual.has(word.toLowerCase())).sort(byName),
+    ...candidates
+      .filter((word) => !mutual.has(word.toLowerCase()))
+      .sort(byName),
+  ];
 }
 
 function undoubleConsonant(stem: string): string | undefined {
