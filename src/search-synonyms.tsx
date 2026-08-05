@@ -9,7 +9,6 @@ import {
   Toast,
 } from "@raycast/api";
 import { useCallback, useEffect, useState } from "react";
-import { fetchSynonyms, Synonym } from "./datamuse";
 import {
   downloadDatasets,
   hasOfflineData,
@@ -22,7 +21,7 @@ import {
 } from "./offline";
 
 type Results = {
-  synonyms: Synonym[];
+  synonyms: string[];
   antonyms: string[];
   definitions: { pos: string; text: string }[];
 };
@@ -41,59 +40,24 @@ export default function SearchSynonyms() {
   const dir = environment.supportPath;
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Results>(EMPTY);
-  const [isLoading, setLoading] = useState(false);
   const [hasData, setHasData] = useState(() => hasOfflineData(dir));
-  // one-way escape hatch (#7): asking Datamuse sticks until the query changes
-  const [escaped, setEscaped] = useState(false);
+  const [isDownloading, setDownloading] = useState(false);
 
-  const offlineFirst = hasData && !escaped;
-
-  useEffect(() => setEscaped(false), [query]);
-
+  // Everything is local, so lookups are synchronous — no debounce, no abort, no network.
   useEffect(() => {
-    if (!offlineFirst) return;
+    if (!hasData) return;
     setResults({
       synonyms: offlineSynonyms(query, dir),
       antonyms: offlineAntonyms(query, dir),
       definitions: offlineDefinitions(query, dir),
     });
-    setLoading(false);
-  }, [query, offlineFirst]);
-
-  useEffect(() => {
-    if (offlineFirst) return;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      try {
-        setResults({
-          ...EMPTY,
-          synonyms: await fetchSynonyms(query, controller.signal),
-        });
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        await showToast({
-          style: Toast.Style.Failure,
-          title: "Lookup failed",
-          message: hasData
-            ? String(error)
-            : `${error} — offline data works without a connection`,
-        });
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    }, 300); // ponytail: debounce, keeps Datamuse to one call per pause
-
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [query, offlineFirst]);
+  }, [query, hasData]);
 
   const download = useCallback(async () => {
+    setDownloading(true);
     const toast = await showToast({
       style: Toast.Style.Animated,
-      title: "Downloading offline data",
+      title: "Downloading word data",
       message: `0 of ${mb(TOTAL_BYTES)} MB`,
     });
     try {
@@ -101,28 +65,30 @@ export default function SearchSynonyms() {
         toast.message = `${mb(bytes)} of ${mb(TOTAL_BYTES)} MB`;
       });
       toast.style = Toast.Style.Success;
-      toast.title = "Offline data ready";
-      toast.message = `${counts.synonyms.toLocaleString()} synonym entries, ${counts.definitions.toLocaleString()} defined words — no connection needed`;
+      toast.title = "Ready";
+      toast.message = `${counts.synonyms.toLocaleString()} words with synonyms, ${counts.definitions.toLocaleString()} defined`;
       setHasData(true);
     } catch (error) {
       toast.style = Toast.Style.Failure;
       toast.title = "Download failed";
-      toast.message = `${error} — nothing was changed, searches still use Datamuse`;
+      toast.message = String(error);
+    } finally {
+      setDownloading(false);
     }
   }, [dir]);
 
   const remove = useCallback(async () => {
     const confirmed = await confirmAlert({
-      title: "Delete offline data?",
+      title: "Delete word data?",
       message:
-        "Frees about 80 MB. Searches will need a connection until you download it again.",
+        "Frees about 80 MB. The extension can't look anything up until you download it again.",
       icon: Icon.Trash,
     });
     if (!confirmed) return;
     await removeOfflineData(dir);
     setHasData(false);
     setResults(EMPTY);
-    await showToast({ title: "Offline data deleted" });
+    await showToast({ title: "Word data deleted" });
   }, [dir]);
 
   const actions = (word?: string) => (
@@ -130,28 +96,19 @@ export default function SearchSynonyms() {
       {word && <Action.Paste content={word} />}
       {word && <Action.CopyToClipboard content={word} />}
       {!hasData && (
-        // size lives in the empty-view copy and the progress toast — the lint rule
-        // can't check title case through a template literal
         <Action
-          title="Download Offline Data"
+          title="Download Word Data"
           icon={Icon.Download}
           onAction={download}
         />
       )}
       {hasData && (
-        <>
-          <Action
-            title="Search Datamuse for This Word"
-            icon={Icon.Globe}
-            onAction={() => setEscaped(true)}
-          />
-          <Action
-            title="Delete Offline Data"
-            icon={Icon.Trash}
-            style={Action.Style.Destructive}
-            onAction={remove}
-          />
-        </>
+        <Action
+          title="Delete Word Data"
+          icon={Icon.Trash}
+          style={Action.Style.Destructive}
+          onAction={remove}
+        />
       )}
     </ActionPanel>
   );
@@ -165,18 +122,15 @@ export default function SearchSynonyms() {
 
   return (
     <List
-      isLoading={isLoading}
+      isLoading={isDownloading}
       onSearchTextChange={setQuery}
-      searchBarPlaceholder={
-        offlineFirst ? "Search offline…" : "Search synonyms…"
-      }
-      throttle={false}
+      searchBarPlaceholder="Search any word…"
     >
       {empty && (
         <List.EmptyView
           icon={hasData ? Icon.MagnifyingGlass : Icon.Download}
           title={emptyTitle(query, hasData)}
-          description={emptyDescription(query, hasData)}
+          description={emptyDescription(query, hasData, isDownloading)}
           actions={actions()}
         />
       )}
@@ -184,18 +138,10 @@ export default function SearchSynonyms() {
       {results.synonyms.length > 0 && (
         <List.Section
           title="Synonyms"
-          subtitle={
-            offlineFirst
-              ? `Moby Thesaurus II · offline${status ? ` · ${status.entries.toLocaleString()} words` : ""}`
-              : "Datamuse"
-          }
+          subtitle={`Moby Thesaurus II${status ? ` · ${status.entries.toLocaleString()} words` : ""}`}
         >
-          {results.synonyms.map((synonym) => (
-            <List.Item
-              key={synonym.word}
-              title={synonym.word}
-              actions={actions(synonym.word)}
-            />
+          {results.synonyms.map((word) => (
+            <List.Item key={word} title={word} actions={actions(word)} />
           ))}
         </List.Section>
       )}
@@ -226,17 +172,6 @@ export default function SearchSynonyms() {
           ))}
         </List.Section>
       )}
-
-      {offlineFirst && query.trim() && (
-        <List.Section title="Not what you wanted?">
-          <List.Item
-            icon={Icon.Globe}
-            title={`Search Datamuse for "${query.trim()}"`}
-            subtitle="Needs a connection"
-            actions={actions()}
-          />
-        </List.Section>
-      )}
     </List>
   );
 }
@@ -244,16 +179,17 @@ export default function SearchSynonyms() {
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
 function emptyTitle(query: string, hasData: boolean): string {
-  if (!query.trim())
-    return hasData
-      ? "Type a word to look it up"
-      : "Works right now — offline is optional";
-  return "Nothing found";
+  if (!hasData) return "One download and you're set";
+  return query.trim() ? "Nothing found" : "Type a word to look it up";
 }
 
-function emptyDescription(query: string, hasData: boolean): string | undefined {
-  if (hasData) return undefined;
-  return query.trim()
-    ? "Searches use the Datamuse API and need a connection. Press ⌘K to download the offline data."
-    : `Synonyms come from the Datamuse API, so this needs a connection.\n\nWant to work offline? Press ⌘K — a one-time ${mb(TOTAL_BYTES)} MB download, deletable any time.`;
+function emptyDescription(
+  query: string,
+  hasData: boolean,
+  isDownloading: boolean,
+): string | undefined {
+  if (isDownloading) return "Downloading — this takes about a minute.";
+  if (!hasData)
+    return `Everything runs on this Mac, so the words have to come here first.\n\nPress ⌘K to download ${mb(TOTAL_BYTES)} MB, deletable any time.`;
+  return query.trim() ? "No entry for this word." : undefined;
 }

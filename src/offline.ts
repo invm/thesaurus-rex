@@ -2,7 +2,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import type { Synonym } from "./datamuse.ts";
 import { dbPath, getMeta, lookup, openDb } from "./db.ts";
 import { ingestMoby, MOBY_BYTES } from "./moby.ts";
 import { ingestOewn, OEWN_BYTES, splitDefinition } from "./oewn.ts";
@@ -32,15 +31,10 @@ export function offlineStatus(
   };
 }
 
-export function offlineSynonyms(word: string, dir: string): Synonym[] {
-  const words = lookup(db(dir), word, "syn");
-  // ponytail: Moby stores synonyms alphabetically, so this rank is alphabetical order,
-  // not relevance — fine for a flat list, wrong the moment #11's "top 3 per section"
-  // lands. The map's offline-ordering question has to be answered before that.
-  return words.map((synonym, rank) => ({
-    word: synonym,
-    score: words.length - rank,
-  }));
+// ponytail: Moby stores synonyms alphabetically, so this order is alphabetical, not
+// relevance — fine for a flat list, wrong the moment #11's "top 3 per section" lands.
+export function offlineSynonyms(word: string, dir: string): string[] {
+  return lookup(db(dir), word, "syn");
 }
 
 export function offlineAntonyms(word: string, dir: string): string[] {

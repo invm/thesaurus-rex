@@ -2,7 +2,7 @@
   "$schema": "https://www.raycast.com/schemas/extension.json",
   "name": "thesaurus-rex",
   "title": "Thesaurus Rex",
-  "description": "Look up synonyms for any word, powered by the Datamuse API",
+  "description": "Offline thesaurus: synonyms, antonyms and definitions",
   "icon": "icon.png",
   "author": "invm",
   "platforms": ["macOS"],
@@ -12,7 +12,7 @@
     {
       "name": "search-synonyms",
       "title": "Search Synonyms",
-      "description": "Search synonyms for a word and copy or paste one",
+      "description": "Look up synonyms, antonyms and definitions offline",
       "mode": "view"
     }
   ],
