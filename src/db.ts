@@ -29,8 +29,25 @@ const SCHEMA = `
 export function openDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL");
+  migrate(db);
   db.exec(SCHEMA);
   return db;
+}
+
+/**
+ * The dictionaries are downloadable, so an outdated `entries` is thrown away rather than
+ * converted — cheaper than writing a migration per schema change, at the cost of one
+ * re-download. `meta` survives so the UI can tell the user what happened.
+ */
+function migrate(db: DatabaseSync): void {
+  const columns = db.prepare("PRAGMA table_info(entries)").all() as {
+    name: string;
+  }[];
+  if (columns.length === 0) return; // fresh database, SCHEMA will create it
+  if (columns.some((column) => column.name === "source")) return;
+
+  db.exec("DROP TABLE entries");
+  db.exec("DELETE FROM meta"); // entry counts and download stamps described the dropped rows
 }
 
 export function dbPath(dir: string): string {

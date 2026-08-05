@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import {
   dbPath,
   getMeta,
@@ -119,6 +120,29 @@ test("ranking survives words with no entry of their own", async () => {
   await insertEntries(db, "syn", "moby", [["run", ["gallop"]]]);
   assert.deepEqual(rankMoby(db, "run", ["gallop"]), ["gallop"]);
   assert.deepEqual(rankMoby(db, "run", []), []);
+});
+
+test("a pre-source database is dropped rather than failing every insert", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-old-"));
+  const path = dbPath(dir);
+
+  // the shape shipped before dictionaries were attributed
+  const old = new DatabaseSync(path);
+  old.exec(`
+    CREATE TABLE entries (headword TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (headword, kind)) WITHOUT ROWID;
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO entries VALUES ('run', 'syn', '["sprint"]');
+    INSERT INTO meta VALUES ('syn:entries', '30260');
+  `);
+  old.close();
+
+  const db = openDb(path);
+  assert.equal(getMeta(db, "syn:entries"), undefined, "stale counts cleared");
+  assert.deepEqual(lookup(db, "run", "syn"), [], "stale rows gone");
+
+  // and the new shape works, which is what actually broke
+  await insertEntries(db, "syn", "moby", [["run", ["sprint"]]]);
+  assert.deepEqual(values(lookup(db, "run", "syn")), ["sprint"]);
 });
 
 test("meta survives and overwrites", async () => {
