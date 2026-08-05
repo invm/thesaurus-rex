@@ -5,14 +5,24 @@
   "description": "Offline thesaurus: synonyms, antonyms and definitions",
   "icon": "icon.png",
   "author": "invm",
-  "platforms": ["macOS"],
-  "categories": ["Productivity"],
+  "platforms": [
+    "macOS"
+  ],
+  "categories": [
+    "Productivity"
+  ],
   "license": "MIT",
   "commands": [
     {
       "name": "search-synonyms",
       "title": "Search Synonyms",
       "description": "Look up synonyms, antonyms and definitions offline",
+      "mode": "view"
+    },
+    {
+      "name": "manage-dictionaries",
+      "title": "Manage Dictionaries",
+      "description": "Download, update or delete the offline dictionaries",
       "mode": "view"
     }
   ],

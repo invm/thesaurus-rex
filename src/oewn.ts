@@ -14,7 +14,11 @@ export const OEWN_BYTES = 12_912_118;
 export const DEFINITION_SEPARATOR = "\t";
 
 const LEMMA = /<Lemma writtenForm="([^"]*)" partOfSpeech="([^"]*)"/;
-const SENSE = /<Sense id="([^"]*)" synset="([^"]*)"/;
+// attributes are not in a fixed order — `<Sense id=… subcat=… synset=…>` is common,
+// so id and synset are matched independently rather than as one adjacent pair
+const SENSE = /<Sense\b/;
+const SENSE_ID = /\bid="([^"]*)"/;
+const SENSE_SYNSET = /\bsynset="([^"]*)"/;
 const ANTONYM = /<SenseRelation relType="antonym" target="([^"]*)"/;
 const SYNSET = /<Synset id="([^"]*)"/;
 const DEFINITION = /<Definition>([^<]*)<\/Definition>/;
@@ -33,81 +37,129 @@ export function unescapeXml(text: string): string {
   );
 }
 
-export type OewnData = {
-  definitions: Map<string, string[]>;
-  antonyms: Map<string, string[]>;
-};
+const STAGING = `
+  DROP TABLE IF EXISTS stage_sense;
+  DROP TABLE IF EXISTS stage_definition;
+  DROP TABLE IF EXISTS stage_antonym;
+  CREATE TABLE stage_sense (id TEXT PRIMARY KEY, lemma TEXT, synset TEXT, pos TEXT) WITHOUT ROWID;
+  CREATE TABLE stage_definition (synset TEXT PRIMARY KEY, text TEXT) WITHOUT ROWID;
+  CREATE TABLE stage_antonym (lemma TEXT, target TEXT);
+`;
+
+const DROP_STAGING = `
+  DROP TABLE IF EXISTS stage_sense;
+  DROP TABLE IF EXISTS stage_definition;
+  DROP TABLE IF EXISTS stage_antonym;
+`;
 
 /**
- * One pass: collect lemma → synsets and the antonym sense pairs, then resolve the pairs
- * once every sense is known (a relation can point forward to a sense defined later).
+ * Streams the XML into staging tables rather than JS maps — holding sense→lemma and
+ * synset→definition in memory peaked at 481MB and blew Raycast's heap. SQLite does the
+ * remembering; a relation pointing forward to a later sense is resolved by a join afterwards.
  */
-export async function parseOewn(
+export async function stageOewn(
+  db: DatabaseSync,
   lines: AsyncIterable<string> | Iterable<string>,
-): Promise<OewnData> {
-  const senseLemma = new Map<string, string>();
-  const lemmaSynsets = new Map<string, string[]>();
-  const synsetDefinition = new Map<string, string>();
-  const synsetPos = new Map<string, string>();
-  const antonymPairs: [lemma: string, targetSense: string][] = [];
+): Promise<void> {
+  db.exec(STAGING);
+  const addSense = db.prepare(
+    "INSERT OR IGNORE INTO stage_sense (id, lemma, synset, pos) VALUES (?, ?, ?, ?)",
+  );
+  const addDefinition = db.prepare(
+    "INSERT OR IGNORE INTO stage_definition (synset, text) VALUES (?, ?)",
+  );
+  const addAntonym = db.prepare(
+    "INSERT INTO stage_antonym (lemma, target) VALUES (?, ?)",
+  );
 
   let lemma = "";
   let pos = "";
   let synset = "";
 
-  for await (const line of lines) {
-    const lemmaMatch = LEMMA.exec(line);
-    if (lemmaMatch) {
-      lemma = unescapeXml(lemmaMatch[1]).toLowerCase();
-      pos = lemmaMatch[2];
-      continue;
+  db.exec("BEGIN");
+  try {
+    for await (const line of lines) {
+      const lemmaMatch = LEMMA.exec(line);
+      if (lemmaMatch) {
+        lemma = unescapeXml(lemmaMatch[1]).toLowerCase();
+        pos = lemmaMatch[2];
+        continue;
+      }
+      if (SENSE.test(line) && lemma) {
+        const id = SENSE_ID.exec(line);
+        const synsetRef = SENSE_SYNSET.exec(line);
+        if (id && synsetRef) addSense.run(id[1], lemma, synsetRef[1], pos);
+        continue;
+      }
+      const antonymMatch = ANTONYM.exec(line);
+      if (antonymMatch && lemma) {
+        addAntonym.run(lemma, antonymMatch[1]);
+        continue;
+      }
+      const synsetMatch = SYNSET.exec(line);
+      if (synsetMatch) {
+        synset = synsetMatch[1];
+        continue;
+      }
+      const definitionMatch = DEFINITION.exec(line);
+      // INSERT OR IGNORE keeps the first Definition per synset; later ones are alternate wordings
+      if (definitionMatch && synset) {
+        addDefinition.run(synset, unescapeXml(definitionMatch[1]).trim());
+      }
     }
-    const senseMatch = SENSE.exec(line);
-    if (senseMatch && lemma) {
-      senseLemma.set(senseMatch[1], lemma);
-      const synsets = lemmaSynsets.get(lemma);
-      if (synsets) synsets.push(senseMatch[2]);
-      else lemmaSynsets.set(lemma, [senseMatch[2]]);
-      synsetPos.set(senseMatch[2], pos);
-      continue;
-    }
-    const antonymMatch = ANTONYM.exec(line);
-    if (antonymMatch && lemma) {
-      antonymPairs.push([lemma, antonymMatch[1]]);
-      continue;
-    }
-    const synsetMatch = SYNSET.exec(line);
-    if (synsetMatch) {
-      synset = synsetMatch[1];
-      continue;
-    }
-    const definitionMatch = DEFINITION.exec(line);
-    // first Definition per synset wins; later ones are alternate wordings
-    if (definitionMatch && synset && !synsetDefinition.has(synset)) {
-      synsetDefinition.set(synset, unescapeXml(definitionMatch[1]).trim());
-    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
+}
 
-  const definitions = new Map<string, string[]>();
-  for (const [word, synsets] of lemmaSynsets) {
-    const texts: string[] = [];
-    for (const id of synsets) {
-      const text = synsetDefinition.get(id);
-      const entry = `${synsetPos.get(id) ?? ""}${DEFINITION_SEPARATOR}${text}`;
-      if (text && !texts.includes(entry)) texts.push(entry);
+/** Walks a lemma-ordered query and yields one row per lemma, holding only the current group. */
+function* grouped(
+  rows: Iterable<{ lemma: string; value: string }>,
+): Generator<[string, string[]]> {
+  let current = "";
+  let values: string[] = [];
+  for (const { lemma, value } of rows) {
+    if (lemma !== current) {
+      if (current && values.length) yield [current, values];
+      current = lemma;
+      values = [];
     }
-    if (texts.length) definitions.set(word, texts);
+    if (value && !values.includes(value)) values.push(value);
   }
+  if (current && values.length) yield [current, values];
+}
 
-  const antonyms = new Map<string, string[]>();
-  for (const [word, targetSense] of antonymPairs) {
-    const opposite = senseLemma.get(targetSense);
-    if (!opposite || opposite === word) continue;
-    const existing = antonyms.get(word);
-    if (!existing) antonyms.set(word, [opposite]);
-    else if (!existing.includes(opposite)) existing.push(opposite);
-  }
+/** Resolves the staged rows into `entries` and drops the staging tables. */
+export async function buildFromStaging(
+  db: DatabaseSync,
+): Promise<{ definitions: number; antonyms: number }> {
+  const definitionRows = db
+    .prepare(
+      `SELECT s.lemma AS lemma, s.pos || ? || d.text AS value
+         FROM stage_sense s JOIN stage_definition d ON d.synset = s.synset
+        ORDER BY s.lemma`,
+    )
+    .iterate(DEFINITION_SEPARATOR) as Iterable<{
+    lemma: string;
+    value: string;
+  }>;
+  const definitions = await insertEntries(db, "def", grouped(definitionRows));
 
+  const antonymRows = db
+    .prepare(
+      `SELECT a.lemma AS lemma, s.lemma AS value
+         FROM stage_antonym a JOIN stage_sense s ON s.id = a.target
+        WHERE s.lemma <> a.lemma
+        ORDER BY a.lemma`,
+    )
+    .iterate() as Iterable<{ lemma: string; value: string }>;
+  const antonyms = await insertEntries(db, "ant", grouped(antonymRows));
+
+  db.exec(DROP_STAGING);
+  // staging leaves ~25MB of free pages behind; VACUUM hands them back to the disk
+  db.exec("VACUUM");
   return { definitions, antonyms };
 }
 
@@ -134,13 +186,12 @@ export async function ingestOewn(
     crlfDelay: Infinity,
   });
 
-  const { definitions, antonyms } = await parseOewn(lines);
-  const definitionCount = await insertEntries(db, "def", definitions);
-  const antonymCount = await insertEntries(db, "ant", antonyms);
+  await stageOewn(db, lines);
+  const counts = await buildFromStaging(db);
 
   setMeta(db, "oewn:source", OEWN_URL);
   setMeta(db, "oewn:downloaded", new Date().toISOString());
-  setMeta(db, "def:entries", String(definitionCount));
-  setMeta(db, "ant:entries", String(antonymCount));
-  return { definitions: definitionCount, antonyms: antonymCount };
+  setMeta(db, "def:entries", String(counts.definitions));
+  setMeta(db, "ant:entries", String(counts.antonyms));
+  return counts;
 }

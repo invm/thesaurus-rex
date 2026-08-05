@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { parseOewn, splitDefinition, unescapeXml } from "./oewn.ts";
+import { dbPath, lookup, openDb } from "./db.ts";
+import {
+  buildFromStaging,
+  splitDefinition,
+  stageOewn,
+  unescapeXml,
+} from "./oewn.ts";
 
 // Shaped after the real file: entries first, synsets later, antonyms pointing both ways.
 const FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
@@ -24,6 +33,12 @@ const FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
       <Lemma writtenForm="&apos;hood" partOfSpeech="n"/>
       <Sense id="oewn--ap-hood__1.14.01.." synset="oewn-004-n"/>
     </LexicalEntry>
+    <LexicalEntry id="oewn-execute-v">
+      <Lemma writtenForm="execute" partOfSpeech="v">
+        <Pronunciation>ˈɛksɪˌkjuːt</Pronunciation>
+      </Lemma>
+      <Sense id="oewn-execute__2.41.00.." subcat="vtaa" synset="oewn-005-v"/>
+    </LexicalEntry>
     <Synset id="oewn-001-a" members="oewn-good-a" partOfSpeech="a">
       <Definition>having desirable qualities</Definition>
       <Definition>an alternate wording that should be ignored</Definition>
@@ -37,10 +52,19 @@ const FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
     <Synset id="oewn-004-n" members="oewn-hood-n" partOfSpeech="n">
       <Definition>a neighborhood &amp; its people</Definition>
     </Synset>
+    <Synset id="oewn-005-v" members="oewn-execute-v" partOfSpeech="v">
+      <Definition>carry out or perform an action</Definition>
+    </Synset>
   </Lexicon>
 </LexicalResource>`;
 
-const parsed = () => parseOewn(FIXTURE.split("\n"));
+async function ingestFixture() {
+  const dir = await mkdtemp(join(tmpdir(), "trex-oewn-"));
+  const db = openDb(dbPath(dir));
+  await stageOewn(db, FIXTURE.split("\n"));
+  const counts = await buildFromStaging(db);
+  return { db, counts };
+}
 
 test("unescapeXml handles named and numeric entities", () => {
   assert.equal(unescapeXml("rock &amp; roll"), "rock & roll");
@@ -48,24 +72,44 @@ test("unescapeXml handles named and numeric entities", () => {
   assert.equal(unescapeXml("&#8216;to&#8217;"), "‘to’");
 });
 
-test("definitions collect per lemma, first wording per synset, POS tagged", async () => {
-  const { definitions } = await parsed();
-  assert.deepEqual(definitions.get("good"), [
+test("definitions land per lemma, first wording per synset, POS tagged", async () => {
+  const { db, counts } = await ingestFixture();
+  assert.equal(counts.definitions, 4);
+  assert.deepEqual(lookup(db, "good", "def"), [
     "a\thaving desirable qualities",
     "a\tmorally admirable",
   ]);
-  assert.deepEqual(definitions.get("'hood"), [
+  assert.deepEqual(lookup(db, "'hood", "def"), [
     "n\ta neighborhood & its people",
   ]);
-  assert.equal(definitions.has("Good"), false, "lemmas are lowercased");
+  assert.deepEqual(
+    lookup(db, "execute", "def"),
+    ["v\tcarry out or perform an action"],
+    "senses with a subcat attribute are not dropped",
+  );
 });
 
 test("antonyms resolve through sense ids, both directions, ignoring other relations", async () => {
-  const { antonyms } = await parsed();
-  assert.deepEqual(antonyms.get("good"), ["bad"]);
-  assert.deepEqual(antonyms.get("bad"), ["good"], "forward reference resolved");
-  assert.equal(antonyms.has("awful"), false, "similar is not an antonym");
-  assert.equal(antonyms.has("'hood"), false);
+  const { db, counts } = await ingestFixture();
+  assert.equal(counts.antonyms, 2);
+  assert.deepEqual(lookup(db, "good", "ant"), ["bad"]);
+  assert.deepEqual(
+    lookup(db, "bad", "ant"),
+    ["good"],
+    "forward reference resolved",
+  );
+  assert.deepEqual(lookup(db, "awful", "ant"), [], "similar is not an antonym");
+  assert.deepEqual(lookup(db, "'hood", "ant"), []);
+});
+
+test("staging tables are dropped once the entries are built", async () => {
+  const { db } = await ingestFixture();
+  const staged = db
+    .prepare(
+      "SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'stage_%'",
+    )
+    .get() as { n: number };
+  assert.equal(staged.n, 0);
 });
 
 test("splitDefinition round-trips the POS tag", () => {

@@ -2,11 +2,11 @@
 
 Raycast extension: look up synonyms, antonyms and definitions for any word, copy or paste one into the frontmost app.
 
-Fully offline. Nothing is sent anywhere — the word data is downloaded once, on request, and every lookup after that runs on your Mac.
+Fully offline. Nothing is sent anywhere — the dictionaries are downloaded once, on request, and every lookup after that runs on your Mac.
 
 ## First run
 
-Run **Download Word Data** from the action panel (⌘K). It fetches two public datasets and transforms them into a local SQLite database in the extension's support directory:
+Run **Download Dictionaries** from the action panel (⌘K). It fetches two public datasets and transforms them into a local SQLite database in the extension's support directory:
 
 | Dataset | Supplies | Download |
 | --- | --- | --- |
