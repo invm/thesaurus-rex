@@ -10,7 +10,6 @@ import {
   insertEntries,
   lookup,
   openDb,
-  rankMoby,
   setMeta,
 } from "./db.ts";
 
@@ -23,7 +22,7 @@ async function freshDb() {
 
 test("entries round-trip through the store", async () => {
   const db = await freshDb();
-  const count = await insertEntries(db, "syn", "moby", [
+  const count = await insertEntries(db, "syn", "wordnet", [
     ["Big", ["large", "ample"]],
     ["run", ["sprint"]],
   ]);
@@ -36,25 +35,25 @@ test("entries round-trip through the store", async () => {
 
 test("kinds do not collide, and a rebuild replaces only its own kind", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", "moby", [["run", ["sprint"]]]);
-  await insertEntries(db, "ant", "moby", [["run", ["walk"]]]);
+  await insertEntries(db, "syn", "wordnet", [["run", ["sprint"]]]);
+  await insertEntries(db, "ant", "wordnet", [["run", ["walk"]]]);
   assert.deepEqual(values(lookup(db, "run", "ant")), ["walk"]);
 
-  await insertEntries(db, "syn", "moby", [["run", ["dash"]]]);
+  await insertEntries(db, "syn", "wordnet", [["run", ["dash"]]]);
   assert.deepEqual(values(lookup(db, "run", "syn")), ["dash"], "syn replaced");
   assert.deepEqual(values(lookup(db, "run", "ant")), ["walk"], "ant untouched");
 });
 
 test("a failed ingest rolls back to the previous dataset", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", "moby", [["run", ["sprint"]]]);
+  await insertEntries(db, "syn", "wordnet", [["run", ["sprint"]]]);
 
   async function* dies(): AsyncGenerator<[string, string[]]> {
     yield ["walk", ["stroll"]];
     throw new Error("connection died");
   }
   await assert.rejects(
-    () => insertEntries(db, "syn", "moby", dies()),
+    () => insertEntries(db, "syn", "wordnet", dies()),
     /connection died/,
   );
 
@@ -72,7 +71,7 @@ test("a failed ingest rolls back to the previous dataset", async () => {
 
 test("suffix strip only fires when the stem is really in the DB", async () => {
   const db = await freshDb();
-  await insertEntries(db, "syn", "moby", [
+  await insertEntries(db, "syn", "wordnet", [
     ["run", ["sprint"]],
     ["carry", ["bear"]],
     ["bus", ["coach"]],
@@ -98,28 +97,32 @@ test("suffix strip only fires when the stem is really in the DB", async () => {
   );
 });
 
-test("mutual entries rank above one-way associations", async () => {
-  const db = await freshDb();
-  await insertEntries(db, "syn", "moby", [
-    ["run", ["Brownian movement", "sprint", "Zeitgeist", "dash"]],
-    ["sprint", ["run", "dash"]],
-    ["dash", ["run"]],
-    ["brownian movement", ["drift"]], // does not list run back
-    ["zeitgeist", ["spirit"]],
-  ]);
+test("a retired dictionary's rows go, and the rest survive", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-retire-"));
+  const path = dbPath(dir);
 
+  const before = openDb(path);
+  await insertEntries(before, "syn", "wordnet", [["run", ["sprint"]]]);
+  // a dictionary that has since been dropped from SOURCES
+  before
+    .prepare("INSERT INTO entries VALUES (?, ?, ?, ?)")
+    .run("run", "syn", "moby", '["Brownian movement"]');
+  setMeta(before, "moby:entries", "30260");
+  setMeta(before, "wordnet:entries", "113779");
+  before.close();
+
+  const db = openDb(path);
   assert.deepEqual(
-    rankMoby(db, "run", values(lookup(db, "run", "syn"))),
-    ["dash", "sprint", "Brownian movement", "Zeitgeist"],
-    "mutual first, then the rest, both case-insensitively alphabetical",
+    values(lookup(db, "run", "syn")),
+    ["sprint"],
+    "retired rows gone, WordNet untouched",
   );
-});
-
-test("ranking survives words with no entry of their own", async () => {
-  const db = await freshDb();
-  await insertEntries(db, "syn", "moby", [["run", ["gallop"]]]);
-  assert.deepEqual(rankMoby(db, "run", ["gallop"]), ["gallop"]);
-  assert.deepEqual(rankMoby(db, "run", []), []);
+  assert.equal(getMeta(db, "moby:entries"), undefined, "its meta gone too");
+  assert.equal(
+    getMeta(db, "wordnet:entries"),
+    "113779",
+    "no re-download needed",
+  );
 });
 
 test("a pre-source database is dropped rather than failing every insert", async () => {
@@ -141,7 +144,7 @@ test("a pre-source database is dropped rather than failing every insert", async 
   assert.deepEqual(lookup(db, "run", "syn"), [], "stale rows gone");
 
   // and the new shape works, which is what actually broke
-  await insertEntries(db, "syn", "moby", [["run", ["sprint"]]]);
+  await insertEntries(db, "syn", "wordnet", [["run", ["sprint"]]]);
   assert.deepEqual(values(lookup(db, "run", "syn")), ["sprint"]);
 });
 

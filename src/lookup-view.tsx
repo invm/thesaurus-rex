@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { Entry } from "./offline";
 import {
   hasOfflineData,
+  offlinePronunciation,
   offlineAntonyms,
   offlineDefinitions,
   offlineSynonyms,
@@ -12,10 +13,12 @@ import {
 
 export type Kind = "synonyms" | "antonyms" | "definitions";
 
+type Definition = Entry & { pos: string; examples: string[] };
+
 type Results = {
   synonyms: Entry[];
   antonyms: Entry[];
-  definitions: (Entry & { pos: string })[];
+  definitions: Definition[];
 };
 
 const EMPTY: Results = { synonyms: [], antonyms: [], definitions: [] };
@@ -29,7 +32,7 @@ const POS_NAMES: Record<string, string> = {
 };
 
 /** Collapsed section size: focused commands can afford more rows than the combined view. */
-const collapsedLimit = (kinds: Kind[]) => (kinds.length > 1 ? 5 : 25);
+const collapsedLimit = (kinds: Kind[]) => (kinds.length > 1 ? 3 : 25);
 
 /** One view behind every command (#11) — the focused ones just narrow `kinds`. */
 export default function LookupView({ kinds }: { kinds: Kind[] }) {
@@ -37,6 +40,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Results>(EMPTY);
   const [expanded, setExpanded] = useState<Kind[]>([]);
+  const [showingDetail, setShowingDetail] = useState(false);
   // re-read every render: Manage Dictionaries may have installed or deleted them meanwhile
   const hasData = hasOfflineData(dir);
 
@@ -57,41 +61,60 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
     <ActionPanel>
       <Action.Paste content={word} />
       <Action.CopyToClipboard content={word} />
+      <Action
+        title="Toggle Details"
+        icon={Icon.Sidebar}
+        shortcut={{ modifiers: ["cmd"], key: "d" }}
+        onAction={() => setShowingDetail((shown) => !shown)}
+      />
     </ActionPanel>
   );
 
   const limit = collapsedLimit(kinds);
 
   // Moby alone answers "run" with 1,061 words, which buried every other section (#11)
-  const section = (
-    kind: Kind,
-    title: string,
-    entries: (Entry & { pos?: string })[],
-  ) => {
+  const section = (kind: Kind, title: string, entries: Entry[]) => {
     if (entries.length === 0) return null;
     const isExpanded = expanded.includes(kind);
     const shown = isExpanded ? entries : entries.slice(0, limit);
     const hidden = entries.length - shown.length;
     return (
       <List.Section title={title} subtitle={`${entries.length}`}>
-        {shown.map((entry, position) => (
-          <List.Item
-            key={`${kind}-${position}-${entry.value}`}
-            title={entry.value}
-            accessories={[
-              ...(entry.pos
-                ? [{ tag: POS_NAMES[entry.pos] ?? entry.pos }]
-                : []),
-              { text: SOURCES[entry.source] },
-            ]}
-            actions={actions(entry.value)}
-          />
-        ))}
+        {shown.map((entry, position) => {
+          const definition = entry as Definition;
+          return (
+            <List.Item
+              key={`${kind}-${position}-${entry.value}`}
+              title={entry.value}
+              accessories={
+                showingDetail
+                  ? undefined
+                  : [
+                      ...(definition.pos
+                        ? [
+                            {
+                              tag: POS_NAMES[definition.pos] ?? definition.pos,
+                            },
+                          ]
+                        : []),
+                      { text: SOURCES[entry.source] },
+                    ]
+              }
+              detail={
+                <List.Item.Detail
+                  markdown={detailMarkdown(query, entry, definition)}
+                />
+              }
+              actions={actions(entry.value)}
+            />
+          );
+        })}
         {hidden > 0 && (
           <List.Item
             key={`${kind}-more`}
             icon={Icon.Ellipsis}
             title={`Show ${hidden} more`}
+            detail={<List.Item.Detail markdown={`${hidden} more results`} />}
             actions={
               <ActionPanel>
                 <Action
@@ -115,6 +138,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
 
   return (
     <List
+      isShowingDetail={showingDetail && !empty}
       onSearchTextChange={setQuery}
       searchBarPlaceholder={`Search ${kinds.join(", ")}…`}
     >
@@ -142,4 +166,39 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
       {section("antonyms", "Antonyms", results.antonyms)}
     </List>
   );
+}
+
+/**
+ * A definition row shows itself in full, with its example sentences. A synonym or antonym
+ * row shows what *that* word means, which is the question you actually have when reading
+ * a list of alternatives.
+ */
+function detailMarkdown(
+  query: string,
+  entry: Entry,
+  definition: Definition,
+): string {
+  const lines: string[] = [];
+  const dir = environment.supportPath;
+  if (definition.pos) {
+    const word = query.trim() || entry.value;
+    const ipa = offlinePronunciation(word, dir);
+    lines.push(`## ${word}${ipa ? `  |${ipa}|` : ""}`);
+    lines.push(`*${POS_NAMES[definition.pos] ?? definition.pos}*`);
+    lines.push("");
+    lines.push(entry.value);
+    for (const example of definition.examples) lines.push(`\n> ${example}`);
+  } else {
+    const ipa = offlinePronunciation(entry.value, dir);
+    lines.push(`## ${entry.value}${ipa ? `  |${ipa}|` : ""}`);
+    const senses = offlineDefinitions(entry.value, dir);
+    if (senses.length === 0)
+      lines.push("\n*No definition in the dictionaries.*");
+    for (const sense of senses.slice(0, 5)) {
+      lines.push(`\n**${POS_NAMES[sense.pos] ?? sense.pos}** ${sense.value}`);
+      if (sense.examples[0]) lines.push(`\n> ${sense.examples[0]}`);
+    }
+  }
+  lines.push(`\n---\n${SOURCES[entry.source]}`);
+  return lines.join("\n");
 }

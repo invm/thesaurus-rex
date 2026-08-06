@@ -2,13 +2,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dbPath, getMeta, lookup, openDb, rankMoby, SOURCES } from "./db.ts";
+import { dbPath, getMeta, lookup, openDb, SOURCES } from "./db.ts";
 // type-only, so the erased import never hits Node's runtime resolver
 import type { Entry, Source } from "./db.ts";
-import { ingestMoby, MOBY_BYTES } from "./moby.ts";
 import { ingestOewn, OEWN_BYTES, splitDefinition } from "./oewn.ts";
 
-export { MOBY_BYTES, OEWN_BYTES, SOURCES };
+export { OEWN_BYTES, SOURCES };
 export type { Entry, Source };
 
 let handle: DatabaseSync | undefined;
@@ -21,7 +20,7 @@ function db(dir: string): DatabaseSync {
 /** True once a dataset has actually finished importing — the file alone isn't enough. */
 export function hasOfflineData(dir: string): boolean {
   if (!existsSync(dbPath(dir))) return false;
-  return getMeta(db(dir), "moby:entries") !== undefined;
+  return getMeta(db(dir), "wordnet:entries") !== undefined;
 }
 
 export function offlineStatus(
@@ -29,33 +28,22 @@ export function offlineStatus(
 ): { entries: number; downloaded?: string } | undefined {
   if (!hasOfflineData(dir)) return undefined;
   return {
-    entries: Number(getMeta(db(dir), "moby:entries") ?? 0),
-    downloaded: getMeta(db(dir), "moby:downloaded"),
+    entries: Number(getMeta(db(dir), "wordnet:entries") ?? 0),
+    downloaded: getMeta(db(dir), "oewn:downloaded"),
   };
 }
 
-/**
- * WordNet synset co-members first — those are true synonyms. Moby follows for breadth,
- * its loose associations ranked by whether they list the word back.
- */
+/** Synset co-members — words WordNet says share a sense with this one. */
 export function offlineSynonyms(word: string, dir: string): Entry[] {
-  const handle = db(dir);
-  const all = lookup(handle, word, "syn");
-  const tight = all.filter((entry) => entry.source === "wordnet");
-  const seen = new Set(tight.map((entry) => entry.value.toLowerCase()));
+  return lookup(db(dir), word, "syn");
+}
 
-  const loose = all.filter((entry) => entry.source === "moby");
-  const ranked = rankMoby(
-    handle,
-    word,
-    loose.map((entry) => entry.value),
-  );
-  return [
-    ...tight,
-    ...ranked
-      .filter((value) => !seen.has(value.toLowerCase()))
-      .map((value) => ({ value, source: "moby" as const })),
-  ];
+/** WordNet ships IPA for some lemmas — the header of the detail card. */
+export function offlinePronunciation(
+  word: string,
+  dir: string,
+): string | undefined {
+  return lookup(db(dir), word, "pro")[0]?.value;
 }
 
 export function offlineAntonyms(word: string, dir: string): Entry[] {
@@ -65,32 +53,48 @@ export function offlineAntonyms(word: string, dir: string): Entry[] {
 export function offlineDefinitions(
   word: string,
   dir: string,
-): (Entry & { pos: string })[] {
+): (Entry & { pos: string; examples: string[] })[] {
   return lookup(db(dir), word, "def").map((entry) => {
-    const { pos, text } = splitDefinition(entry.value);
-    return { value: text, pos, source: entry.source };
+    const { pos, text, examples } = splitDefinition(entry.value);
+    return { value: text, pos, examples, source: entry.source };
   });
 }
 
-export const TOTAL_BYTES = MOBY_BYTES + OEWN_BYTES;
+/** Which dictionary answers which kind — drives the Manage Dictionaries list. */
+export const DICTIONARIES = [
+  {
+    source: "wordnet" as const,
+    supplies: [
+      "Definitions",
+      "Examples",
+      "Synonyms",
+      "Antonyms",
+      "Pronunciation",
+    ],
+    licence: "CC BY 4.0",
+    bytes: OEWN_BYTES,
+  },
+];
 
-/** Both dictionaries in one operation — partial data would be worse than none. */
+/** Per-dictionary row counts, so the list can show what is actually installed. */
+export function installedCounts(dir: string): Record<Source, number> {
+  const handle = db(dir);
+  const rows = handle
+    .prepare("SELECT source, count(*) AS n FROM entries GROUP BY source")
+    .all() as { source: Source; n: number }[];
+  const counts = { wordnet: 0 };
+  for (const row of rows) counts[row.source] = row.n;
+  return counts;
+}
+
+export const TOTAL_BYTES = OEWN_BYTES;
+
 export async function downloadDatasets(
   dir: string,
   onBytes?: (bytes: number) => void,
   signal?: AbortSignal,
 ): Promise<{ synonyms: number; antonyms: number; definitions: number }> {
-  const handle = db(dir);
-  const moby = await ingestMoby(handle, signal, (bytes) => onBytes?.(bytes));
-  const oewn = await ingestOewn(handle, signal, (bytes) =>
-    onBytes?.(MOBY_BYTES + bytes),
-  );
-  // "synonyms" is the headword count shown to the user, and Moby is the wider of the two
-  return {
-    synonyms: moby,
-    antonyms: oewn.antonyms,
-    definitions: oewn.definitions,
-  };
+  return ingestOewn(db(dir), signal, onBytes);
 }
 
 /** Deleting the dictionaries deletes the DB, per #7. */

@@ -54,6 +54,8 @@ const FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
     </Synset>
     <Synset id="oewn-005-v" members="oewn-execute-v" partOfSpeech="v">
       <Definition>carry out or perform an action</Definition>
+      <Example>execute the decision of the people</Example>
+      <Example>she did not want to perform</Example>
     </Synset>
   </Lexicon>
 </LexicalResource>`;
@@ -86,8 +88,10 @@ test("definitions land per lemma, first wording per synset, POS tagged", async (
   ]);
   assert.deepEqual(
     values(lookup(db, "execute", "def")),
-    ["v\tcarry out or perform an action"],
-    "senses with a subcat attribute are not dropped",
+    [
+      "v\tcarry out or perform an action\texecute the decision of the people\tshe did not want to perform",
+    ],
+    "senses with a subcat attribute are not dropped, examples ride along",
   );
 });
 
@@ -118,9 +122,15 @@ test("staging tables are dropped once the entries are built", async () => {
   assert.equal(staged.n, 0);
 });
 
-test("splitDefinition round-trips the POS tag", () => {
+test("splitDefinition round-trips the POS tag and examples", () => {
   assert.deepEqual(splitDefinition("n\ta neighborhood"), {
     pos: "n",
     text: "a neighborhood",
+    examples: [],
+  });
+  assert.deepEqual(splitDefinition("v\tto run\the ran\tshe runs"), {
+    pos: "v",
+    text: "to run",
+    examples: ["he ran", "she runs"],
   });
 });

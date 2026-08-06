@@ -3,12 +3,11 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
-export type Kind = "syn" | "ant" | "def";
+export type Kind = "syn" | "ant" | "def" | "pro";
 
 /** Every dictionary the store knows about, in the order results should be shown. */
 export const SOURCES = {
   wordnet: "Open English WordNet",
-  moby: "Moby Thesaurus II",
 } as const;
 
 export type Source = keyof typeof SOURCES;
@@ -35,19 +34,34 @@ export function openDb(path: string): DatabaseSync {
 }
 
 /**
- * The dictionaries are downloadable, so an outdated `entries` is thrown away rather than
- * converted — cheaper than writing a migration per schema change, at the cost of one
- * re-download. `meta` survives so the UI can tell the user what happened.
+ * Two migrations, both aimed at never making the user re-download what still works.
+ * A pre-`source` table can't be converted so it goes, but rows from a retired dictionary
+ * are simply deleted and every other dictionary survives untouched.
  */
 function migrate(db: DatabaseSync): void {
   const columns = db.prepare("PRAGMA table_info(entries)").all() as {
     name: string;
   }[];
   if (columns.length === 0) return; // fresh database, SCHEMA will create it
-  if (columns.some((column) => column.name === "source")) return;
 
-  db.exec("DROP TABLE entries");
-  db.exec("DELETE FROM meta"); // entry counts and download stamps described the dropped rows
+  if (!columns.some((column) => column.name === "source")) {
+    db.exec("DROP TABLE entries");
+    db.exec("DELETE FROM meta"); // the counts described the dropped rows
+    return;
+  }
+
+  const known = Object.keys(SOURCES) as Source[];
+  const placeholders = known.map(() => "?").join(",");
+  const retired = db
+    .prepare(
+      `SELECT DISTINCT source FROM entries WHERE source NOT IN (${placeholders})`,
+    )
+    .all(...known) as { source: string }[];
+  for (const { source } of retired) {
+    db.prepare("DELETE FROM entries WHERE source = ?").run(source);
+    db.prepare("DELETE FROM meta WHERE key LIKE ?").run(`${source}:%`);
+  }
+  if (retired.length > 0) db.exec("VACUUM");
 }
 
 export function dbPath(dir: string): string {
@@ -150,41 +164,6 @@ export function lookup(
     .flatMap(({ source, payload }) =>
       (JSON.parse(payload) as string[]).map((value) => ({ value, source })),
     );
-}
-
-/**
- * Moby lists loose associations alphabetically, so "run" would open on "Brownian
- * movement". Words whose own Moby entry lists `headword` back are the tight ones and
- * rank first; the rest stay alphabetical, case-insensitively this time.
- */
-export function rankMoby(
-  db: DatabaseSync,
-  headword: string,
-  candidates: string[],
-): string[] {
-  if (candidates.length === 0) return candidates;
-  const query = headword.trim().toLowerCase();
-  const placeholders = candidates.map(() => "?").join(",");
-  // one indexed pass over the candidates' own rows — no JSON parsing in JS
-  const rows = db
-    .prepare(
-      `SELECT headword FROM entries
-        WHERE kind = 'syn' AND source = 'moby'
-          AND headword IN (${placeholders}) AND payload LIKE ?`,
-    )
-    .all(...candidates.map((word) => word.toLowerCase()), `%"${query}"%`) as {
-    headword: string;
-  }[];
-
-  const mutual = new Set(rows.map((row) => row.headword));
-  const byName = (a: string, b: string) =>
-    a.toLowerCase().localeCompare(b.toLowerCase());
-  return [
-    ...candidates.filter((word) => mutual.has(word.toLowerCase())).sort(byName),
-    ...candidates
-      .filter((word) => !mutual.has(word.toLowerCase()))
-      .sort(byName),
-  ];
 }
 
 function undoubleConsonant(stem: string): string | undefined {
