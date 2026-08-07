@@ -20,17 +20,7 @@ function db(dir: string): DatabaseSync {
 /** True once a dataset has actually finished importing — the file alone isn't enough. */
 export function hasOfflineData(dir: string): boolean {
   if (!existsSync(dbPath(dir))) return false;
-  return getMeta(db(dir), "wordnet:entries") !== undefined;
-}
-
-export function offlineStatus(
-  dir: string,
-): { entries: number; downloaded?: string } | undefined {
-  if (!hasOfflineData(dir)) return undefined;
-  return {
-    entries: Number(getMeta(db(dir), "wordnet:entries") ?? 0),
-    downloaded: getMeta(db(dir), "oewn:downloaded"),
-  };
+  return getMeta(db(dir), "wordnet:synonyms") !== undefined;
 }
 
 /** Synset co-members — words WordNet says share a sense with this one. */
@@ -87,7 +77,8 @@ export function installedCounts(dir: string): Record<Source, number> {
   return counts;
 }
 
-export const TOTAL_BYTES = OEWN_BYTES;
+/** What a full install downloads — a sum, so adding a dictionary updates it for free. */
+export const TOTAL_BYTES = DICTIONARIES.reduce((sum, d) => sum + d.bytes, 0);
 
 export async function downloadDatasets(
   dir: string,

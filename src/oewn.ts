@@ -1,5 +1,6 @@
 // Open English WordNet (CC BY 4.0) — offline antonyms and definitions.
 // WN-LMF XML, one element per line, so it streams through a line reader instead of a DOM.
+import { createHash } from "node:crypto";
 import { createGunzip } from "node:zlib";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -9,6 +10,9 @@ import { insertEntries, setMeta } from "./db.ts";
 export const OEWN_URL =
   "https://en-word.net/static/english-wordnet-2024.xml.gz";
 export const OEWN_BYTES = 12_912_118;
+/** Pinned digest of the 2024 artifact — a re-cut file must not silently build a wrong DB. */
+export const OEWN_SHA256 =
+  "e1f633b0a93758cae34ea27c44c4dad310a8af2467b155f99dd6673af697e875";
 
 /** Definitions carry their part of speech for #11's POS accessory, tab-joined to stay a string. */
 export const DEFINITION_SEPARATOR = "\t";
@@ -39,10 +43,14 @@ export function unescapeXml(text: string): string {
   );
 }
 
+// DDL auto-commits, so a mid-stream failure leaves these behind for the retry to hit —
+// every table gets a DROP, and DROP_STAGING lists the same five.
 const STAGING = `
   DROP TABLE IF EXISTS stage_sense;
   DROP TABLE IF EXISTS stage_definition;
   DROP TABLE IF EXISTS stage_antonym;
+  DROP TABLE IF EXISTS stage_example;
+  DROP TABLE IF EXISTS stage_pronunciation;
   CREATE TABLE stage_sense (id TEXT PRIMARY KEY, lemma TEXT, synset TEXT, pos TEXT, ordinal INTEGER) WITHOUT ROWID;
   CREATE TABLE stage_definition (synset TEXT PRIMARY KEY, text TEXT) WITHOUT ROWID;
   CREATE TABLE stage_antonym (lemma TEXT, target TEXT);
@@ -286,20 +294,36 @@ export async function ingestOewn(
     throw new Error(`WordNet download failed (${response.status})`);
 
   const compressed = Readable.fromWeb(response.body);
+  const digest = createHash("sha256");
   let bytes = 0;
-  compressed.on("data", (chunk: Buffer) => onBytes?.((bytes += chunk.length)));
+  compressed.on("data", (chunk: Buffer) => {
+    digest.update(chunk);
+    onBytes?.((bytes += chunk.length));
+  });
   const lines = createInterface({
     input: compressed.pipe(createGunzip()),
     crlfDelay: Infinity,
   });
 
   await stageOewn(db, lines);
+  // checked between staging and build: the entries table still holds the previous
+  // dataset at this point, so a bad download changes nothing the user can see
+  const actual = digest.digest("hex");
+  if (actual !== OEWN_SHA256) {
+    db.exec(DROP_STAGING);
+    throw new Error(
+      `WordNet download does not match the expected file (sha256 ${actual})`,
+    );
+  }
   const counts = await buildFromStaging(db);
 
-  setMeta(db, "oewn:source", OEWN_URL);
-  setMeta(db, "oewn:downloaded", new Date().toISOString());
-  setMeta(db, "def:entries", String(counts.definitions));
-  setMeta(db, "ant:entries", String(counts.antonyms));
-  setMeta(db, "wordnet:entries", String(counts.synonyms));
+  // one `wordnet:` prefix throughout, so db.migrate can drop a retired dictionary's
+  // meta with a single LIKE, and so no key claims to count more than it does
+  setMeta(db, "wordnet:source", OEWN_URL);
+  setMeta(db, "wordnet:downloaded", new Date().toISOString());
+  setMeta(db, "wordnet:definitions", String(counts.definitions));
+  setMeta(db, "wordnet:antonyms", String(counts.antonyms));
+  setMeta(db, "wordnet:synonyms", String(counts.synonyms));
+  setMeta(db, "wordnet:pronunciations", String(counts.pronunciations));
   return counts;
 }

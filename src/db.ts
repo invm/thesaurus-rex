@@ -12,6 +12,9 @@ export const SOURCES = {
 
 export type Source = keyof typeof SOURCES;
 
+/** Display order, hoisted out of `lookup` — it is fixed at module load. */
+const SOURCE_ORDER = Object.keys(SOURCES) as Source[];
+
 export const DB_NAME = "offline.db";
 
 const SCHEMA = `
@@ -50,7 +53,7 @@ function migrate(db: DatabaseSync): void {
     return;
   }
 
-  const known = Object.keys(SOURCES) as Source[];
+  const known = SOURCE_ORDER;
   const placeholders = known.map(() => "?").join(",");
   const retired = db
     .prepare(
@@ -158,9 +161,10 @@ export function lookup(
     }
   }
 
-  const order = Object.keys(SOURCES) as Source[];
   return rows
-    .sort((a, b) => order.indexOf(a.source) - order.indexOf(b.source))
+    .sort(
+      (a, b) => SOURCE_ORDER.indexOf(a.source) - SOURCE_ORDER.indexOf(b.source),
+    )
     .flatMap(({ source, payload }) =>
       (JSON.parse(payload) as string[]).map((value) => ({ value, source })),
     );

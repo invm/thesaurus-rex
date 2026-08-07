@@ -23,6 +23,10 @@ type Results = {
 
 const EMPTY: Results = { synonyms: [], antonyms: [], definitions: [] };
 
+/** Only definition rows carry a POS, which is what the detail pane branches on. */
+const isDefinition = (entry: Entry | Definition): entry is Definition =>
+  "pos" in entry;
+
 const POS_NAMES: Record<string, string> = {
   n: "noun",
   v: "verb",
@@ -47,8 +51,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
   const [results, setResults] = useState<Results>(EMPTY);
   const [expanded, setExpanded] = useState<Kind[]>([]);
   const [showingDetail, setShowingDetail] = useState(false);
-  // re-read every render: Manage Dictionaries may have installed or deleted them meanwhile
-  const hasData = hasOfflineData(dir);
+  const [hasData, setHasData] = useState(() => hasOfflineData(dir));
 
   useEffect(() => setExpanded([]), [query]);
 
@@ -57,8 +60,16 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
     return () => clearTimeout(timer);
   }, [query]);
 
+  // `kinds` is a literal prop, so it is a new array every render — join it for the deps
+  const wanted = kinds.join(",");
+
   useEffect(() => {
-    if (!hasData) return;
+    // re-checked per search, not per render: Manage Dictionaries may have installed
+    // them since this view opened, and once installed the answer cannot change back
+    // without leaving the view
+    const installed = hasData || hasOfflineData(dir);
+    if (installed !== hasData) setHasData(installed);
+    if (!installed) return;
     setResults({
       synonyms: kinds.includes("synonyms") ? offlineSynonyms(search, dir) : [],
       antonyms: kinds.includes("antonyms") ? offlineAntonyms(search, dir) : [],
@@ -66,7 +77,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
         ? offlineDefinitions(search, dir)
         : [],
     });
-  }, [search, hasData]);
+  }, [search, hasData, wanted]);
 
   const actions = (word: string) => (
     <ActionPanel>
@@ -84,7 +95,11 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
   const limit = collapsedLimit(kinds);
 
   // Moby alone answers "run" with 1,061 words, which buried every other section (#11)
-  const section = (kind: Kind, title: string, entries: Entry[]) => {
+  const section = (
+    kind: Kind,
+    title: string,
+    entries: (Entry | Definition)[],
+  ) => {
     if (entries.length === 0) return null;
     const isExpanded = expanded.includes(kind);
     const shown = isExpanded ? entries : entries.slice(0, limit);
@@ -92,7 +107,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
     return (
       <List.Section title={title} subtitle={`${entries.length}`}>
         {shown.map((entry, position) => {
-          const definition = entry as Definition;
+          const definition = isDefinition(entry) ? entry : undefined;
           return (
             <List.Item
               key={`${kind}-${position}-${entry.value}`}
@@ -101,7 +116,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
                 showingDetail
                   ? undefined
                   : [
-                      ...(definition.pos
+                      ...(definition
                         ? [
                             {
                               tag: POS_NAMES[definition.pos] ?? definition.pos,
@@ -187,11 +202,11 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
 function detailMarkdown(
   query: string,
   entry: Entry,
-  definition: Definition,
+  definition: Definition | undefined,
 ): string {
   const lines: string[] = [];
   const dir = environment.supportPath;
-  if (definition.pos) {
+  if (definition) {
     const word = query.trim() || entry.value;
     const ipa = offlinePronunciation(word, dir);
     lines.push(`## ${word}${ipa ? `  |${ipa}|` : ""}`);

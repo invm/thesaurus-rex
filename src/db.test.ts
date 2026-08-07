@@ -108,7 +108,7 @@ test("a retired dictionary's rows go, and the rest survive", async () => {
     .prepare("INSERT INTO entries VALUES (?, ?, ?, ?)")
     .run("run", "syn", "moby", '["Brownian movement"]');
   setMeta(before, "moby:entries", "30260");
-  setMeta(before, "wordnet:entries", "113779");
+  setMeta(before, "wordnet:synonyms", "113779");
   before.close();
 
   const db = openDb(path);
@@ -119,7 +119,7 @@ test("a retired dictionary's rows go, and the rest survive", async () => {
   );
   assert.equal(getMeta(db, "moby:entries"), undefined, "its meta gone too");
   assert.equal(
-    getMeta(db, "wordnet:entries"),
+    getMeta(db, "wordnet:synonyms"),
     "113779",
     "no re-download needed",
   );

@@ -151,6 +151,21 @@ test("synonyms rank by shared senses, single words before phrases", async () => 
   ]);
 });
 
+test("a failed ingest can be retried — staging DDL auto-commits", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-retry-"));
+  const db = openDb(dbPath(dir));
+
+  async function* dies(): AsyncGenerator<string> {
+    yield '<Lemma writtenForm="good" partOfSpeech="a"/>';
+    throw new Error("connection died");
+  }
+  await assert.rejects(() => stageOewn(db, dies()), /connection died/);
+
+  // the retry must not hit "table stage_example already exists"
+  await stageOewn(db, FIXTURE.split("\n"));
+  assert.equal((await buildFromStaging(db)).definitions, 4);
+});
+
 test("staging tables are dropped once the entries are built", async () => {
   const { db } = await ingestFixture();
   const staged = db
