@@ -1,5 +1,6 @@
 import { Action, ActionPanel, Icon, List, environment } from "@raycast/api";
 import { useEffect, useState } from "react";
+import { downloadWithToast } from "./download";
 import type { Entry } from "./offline";
 import {
   hasOfflineData,
@@ -181,8 +182,23 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
           }
           description={
             !hasData
-              ? `Everything runs on this Mac, so the dictionaries have to come here first.\n\nRun Manage Dictionaries to download ${(TOTAL_BYTES / 1_000_000).toFixed(1)} MB, deletable any time.`
+              ? `Everything runs on this Mac, so the dictionaries have to come here first.\n\n${(TOTAL_BYTES / 1_000_000).toFixed(1)} MB, deletable any time from Manage Dictionaries.`
               : undefined
+          }
+          // download only, and only when there is nothing installed — deleting stays
+          // behind its own command, where ⏎ cannot reach it by accident
+          actions={
+            !hasData ? (
+              <ActionPanel>
+                <Action
+                  title="Download Dictionaries"
+                  icon={Icon.Download}
+                  onAction={async () =>
+                    setHasData(await downloadWithToast(dir))
+                  }
+                />
+              </ActionPanel>
+            ) : undefined
           }
         />
       )}

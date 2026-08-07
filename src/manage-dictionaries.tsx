@@ -7,12 +7,11 @@ import {
   confirmAlert,
   environment,
   showToast,
-  Toast,
 } from "@raycast/api";
 import { useCallback, useState } from "react";
+import { downloadWithToast } from "./download";
 import {
   DICTIONARIES,
-  downloadDatasets,
   hasOfflineData,
   installedCounts,
   removeOfflineData,
@@ -28,26 +27,9 @@ export default function ManageDictionaries() {
 
   const download = useCallback(async () => {
     setBusy(true);
-    const toast = await showToast({
-      style: Toast.Style.Animated,
-      title: "Downloading dictionaries",
-      message: `0 of ${mb(TOTAL_BYTES)} MB`,
-    });
-    try {
-      const built = await downloadDatasets(dir, (bytes) => {
-        toast.message = `${mb(bytes)} of ${mb(TOTAL_BYTES)} MB`;
-      });
-      toast.style = Toast.Style.Success;
-      toast.title = "Ready";
-      toast.message = `${built.synonyms.toLocaleString()} words with synonyms, ${built.definitions.toLocaleString()} defined`;
-      setHasData(true);
-    } catch (error) {
-      toast.style = Toast.Style.Failure;
-      toast.title = "Download failed";
-      toast.message = String(error);
-    } finally {
-      setBusy(false);
-    }
+    const installed = await downloadWithToast(dir);
+    setHasData(installed);
+    setBusy(false);
   }, [dir]);
 
   const remove = useCallback(async () => {

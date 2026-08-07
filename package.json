@@ -17,30 +17,35 @@
       "name": "look-up-word",
       "title": "Look up Word",
       "description": "Synonyms, antonyms and definitions for a word",
+      "icon": "icon-look-up.png",
       "mode": "view"
     },
     {
       "name": "search-synonyms",
       "title": "Search Synonyms",
       "description": "Find synonyms for a word",
+      "icon": "icon-synonyms.png",
       "mode": "view"
     },
     {
       "name": "search-antonyms",
       "title": "Search Antonyms",
       "description": "Find antonyms for a word",
+      "icon": "icon-antonyms.png",
       "mode": "view"
     },
     {
       "name": "define-word",
       "title": "Define Word",
       "description": "Look up definitions for a word",
+      "icon": "icon-define.png",
       "mode": "view"
     },
     {
       "name": "manage-dictionaries",
       "title": "Manage Dictionaries",
       "description": "Download, update or delete the offline dictionaries",
+      "icon": "icon-dictionaries.png",
       "mode": "view"
     }
   ],
