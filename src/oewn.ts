@@ -203,13 +203,21 @@ export async function buildFromStaging(db: DatabaseSync): Promise<{
     grouped(definitionRows),
   );
 
-  // words sharing a synset are genuine synonyms — this is what ranks above Moby
+  // Words sharing a synset are genuine synonyms. Ranking them is the hard part:
+  // `ordinal` restarts at 0 for every part of speech (WordNet splits a word into one
+  // LexicalEntry per POS), so it cannot order the four zeroth senses of "down" against
+  // each other. Shared-synset count breaks that tie — "downward" shares the adverb and
+  // adjective senses, "john langdon down" shares one narrow noun sense.
   const synonymRows = db
     .prepare(
       `SELECT a.lemma AS lemma, b.lemma AS value
          FROM stage_sense a JOIN stage_sense b ON b.synset = a.synset
         WHERE b.lemma <> a.lemma
-        ORDER BY a.lemma, a.ordinal, b.ordinal`,
+        GROUP BY a.lemma, b.lemma
+        ORDER BY a.lemma,
+                 instr(b.lemma, ' ') > 0,       -- multiword phrases after single words
+                 count(DISTINCT a.synset) DESC, -- senses shared with the query word
+                 min(a.ordinal), min(b.ordinal), b.lemma`,
     )
     .iterate() as Iterable<{ lemma: string; value: string }>;
   const synonyms = await insertEntries(

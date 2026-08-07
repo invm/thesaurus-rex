@@ -39,6 +39,34 @@ const FIXTURE = `<?xml version="1.0" encoding="UTF-8"?>
       </Lemma>
       <Sense id="oewn-execute__2.41.00.." subcat="vtaa" synset="oewn-005-v"/>
     </LexicalEntry>
+    <LexicalEntry id="oewn-down-n">
+      <Lemma writtenForm="down" partOfSpeech="n"/>
+      <Sense id="oewn-down__1.00.00.." synset="oewn-010-n"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-down-r">
+      <Lemma writtenForm="down" partOfSpeech="r"/>
+      <Sense id="oewn-down__4.00.00.." synset="oewn-011-r"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-down-a">
+      <Lemma writtenForm="down" partOfSpeech="a"/>
+      <Sense id="oewn-down__3.00.00.." synset="oewn-012-a"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-eiderdown-n">
+      <Lemma writtenForm="eiderdown" partOfSpeech="n"/>
+      <Sense id="oewn-eiderdown__1.00.00.." synset="oewn-010-n"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-down_feather-n">
+      <Lemma writtenForm="down feather" partOfSpeech="n"/>
+      <Sense id="oewn-down_feather__1.00.00.." synset="oewn-010-n"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-downward-r">
+      <Lemma writtenForm="downward" partOfSpeech="r"/>
+      <Sense id="oewn-downward__4.00.00.." synset="oewn-011-r"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-downward-a">
+      <Lemma writtenForm="downward" partOfSpeech="a"/>
+      <Sense id="oewn-downward__3.00.00.." synset="oewn-012-a"/>
+    </LexicalEntry>
     <Synset id="oewn-001-a" members="oewn-good-a" partOfSpeech="a">
       <Definition>having desirable qualities</Definition>
       <Definition>an alternate wording that should be ignored</Definition>
@@ -110,6 +138,17 @@ test("antonyms resolve through sense ids, both directions, ignoring other relati
     "similar is not an antonym",
   );
   assert.deepEqual(values(lookup(db, "'hood", "ant")), []);
+});
+
+test("synonyms rank by shared senses, single words before phrases", async () => {
+  const { db } = await ingestFixture();
+  // "down" has three senses, one per POS, all with ordinal 0 — file order alone would
+  // put the noun's co-members first. Sharing two synsets is what lifts "downward".
+  assert.deepEqual(values(lookup(db, "down", "syn")), [
+    "downward",
+    "eiderdown",
+    "down feather",
+  ]);
 });
 
 test("staging tables are dropped once the entries are built", async () => {

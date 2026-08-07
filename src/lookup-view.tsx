@@ -34,10 +34,16 @@ const POS_NAMES: Record<string, string> = {
 /** Collapsed section size: focused commands can afford more rows than the combined view. */
 const collapsedLimit = (kinds: Kind[]) => (kinds.length > 1 ? 3 : 25);
 
+// ponytail: lookups are local and sub-ms, so this is only to skip work mid-word.
+// Long enough to swallow a fast typist's next keystroke, short enough to feel instant.
+const DEBOUNCE_MS = 120;
+
 /** One view behind every command (#11) — the focused ones just narrow `kinds`. */
 export default function LookupView({ kinds }: { kinds: Kind[] }) {
   const dir = environment.supportPath;
   const [query, setQuery] = useState("");
+  // typing "start" would otherwise run five lookups; only the last one matters
+  const [search, setSearch] = useState("");
   const [results, setResults] = useState<Results>(EMPTY);
   const [expanded, setExpanded] = useState<Kind[]>([]);
   const [showingDetail, setShowingDetail] = useState(false);
@@ -47,20 +53,25 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
   useEffect(() => setExpanded([]), [query]);
 
   useEffect(() => {
+    const timer = setTimeout(() => setSearch(query), DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
     if (!hasData) return;
     setResults({
-      synonyms: kinds.includes("synonyms") ? offlineSynonyms(query, dir) : [],
-      antonyms: kinds.includes("antonyms") ? offlineAntonyms(query, dir) : [],
+      synonyms: kinds.includes("synonyms") ? offlineSynonyms(search, dir) : [],
+      antonyms: kinds.includes("antonyms") ? offlineAntonyms(search, dir) : [],
       definitions: kinds.includes("definitions")
-        ? offlineDefinitions(query, dir)
+        ? offlineDefinitions(search, dir)
         : [],
     });
-  }, [query, hasData]);
+  }, [search, hasData]);
 
   const actions = (word: string) => (
     <ActionPanel>
-      <Action.Paste content={word} />
       <Action.CopyToClipboard content={word} />
+      <Action.Paste content={word} />
       <Action
         title="Toggle Details"
         icon={Icon.Sidebar}
@@ -102,7 +113,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
               }
               detail={
                 <List.Item.Detail
-                  markdown={detailMarkdown(query, entry, definition)}
+                  markdown={detailMarkdown(search, entry, definition)}
                 />
               }
               actions={actions(entry.value)}
@@ -148,7 +159,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
           title={
             !hasData
               ? "One download and you're set"
-              : query.trim()
+              : search.trim()
                 ? "Nothing found"
                 : "Type a word to look it up"
           }
