@@ -53,6 +53,11 @@ function migrate(db: DatabaseSync): void {
     return;
   }
 
+  // keys from before the wordnet: prefix — harmless, but nothing reads them
+  db.exec(
+    "DELETE FROM meta WHERE key LIKE 'oewn:%' OR key IN ('def:entries', 'ant:entries', 'wordnet:entries')",
+  );
+
   const known = SOURCE_ORDER;
   const placeholders = known.map(() => "?").join(",");
   const retired = db

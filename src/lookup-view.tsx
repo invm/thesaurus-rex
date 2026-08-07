@@ -81,8 +81,8 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
 
   const actions = (word: string) => (
     <ActionPanel>
-      <Action.CopyToClipboard content={word} />
-      <Action.Paste content={word} />
+      <Action.CopyToClipboard icon={Icon.Clipboard} content={word} />
+      <Action.Paste icon={Icon.TextCursor} content={word} />
       <Action
         title="Toggle Details"
         icon={Icon.Sidebar}
@@ -116,7 +116,8 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
                 showingDetail
                   ? undefined
                   : [
-                      ...(definition
+                      // a source with no POS gets no tag rather than an empty one
+                      ...(definition?.pos
                         ? [
                             {
                               tag: POS_NAMES[definition.pos] ?? definition.pos,
