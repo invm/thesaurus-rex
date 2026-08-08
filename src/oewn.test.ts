@@ -8,6 +8,7 @@ import { dbPath, insertEntries, lookup, openDb } from "./db.ts";
 import {
   buildFromStaging,
   ingestOewn,
+  OEWN_BYTES,
   splitDefinition,
   stageOewn,
   unescapeXml,
@@ -104,6 +105,7 @@ test("unescapeXml handles named and numeric entities", () => {
   assert.equal(unescapeXml("rock &amp; roll"), "rock & roll");
   assert.equal(unescapeXml("&apos;hood"), "'hood");
   assert.equal(unescapeXml("&#8216;to&#8217;"), "‘to’");
+  assert.equal(unescapeXml("&#99999999;"), "&#99999999;", "out of range, kept");
 });
 
 test("definitions land per lemma, first wording per synset, POS tagged", async () => {
@@ -206,6 +208,34 @@ test("a file that fails its hash never reaches the parser or the entries", async
     )
     .get() as { n: number };
   assert.equal(staged.n, 0, "nothing was staged, so nothing was parsed");
+});
+
+test("an oversized body is cut off instead of buffered", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-size-"));
+  const db = openDb(dbPath(dir));
+
+  const chunk = Buffer.alloc(1_000_000);
+  let sent = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          sent += chunk.length;
+          controller.enqueue(new Uint8Array(chunk));
+        },
+      }),
+      { status: 200 },
+    );
+  try {
+    await assert.rejects(() => ingestOewn(db), /larger than the expected file/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.ok(
+    sent < OEWN_BYTES + 4_000_000,
+    `stopped near the cap, not after ${sent} bytes`,
+  );
 });
 
 test("splitDefinition round-trips the POS tag and examples", () => {

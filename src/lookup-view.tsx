@@ -204,6 +204,9 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
   );
 }
 
+const escapeMarkdown = (text: string) =>
+  text.replace(/[\\`*_[\]()<>#!|~]/g, "\\$&");
+
 function detailMarkdown(
   query: string,
   entry: Entry,
@@ -214,7 +217,9 @@ function detailMarkdown(
   if (definition) {
     const word = query.trim() || entry.value;
     const ipa = offlinePronunciation(word, dir);
-    lines.push(`## ${word}${ipa ? `  |${ipa}|` : ""}`);
+    // the search bar can be filled from another app's selection, so the query is
+    // not always something the user typed: it renders as text, never as markdown
+    lines.push(`## ${escapeMarkdown(word)}${ipa ? `  |${ipa}|` : ""}`);
     lines.push(`*${POS_NAMES[definition.pos] ?? definition.pos}*`);
     lines.push("");
     lines.push(entry.value);

@@ -33,6 +33,15 @@ test("entries round-trip through the store", async () => {
   assert.deepEqual(values(lookup(db, "", "syn")), []);
 });
 
+test("a torn payload costs its own row, not the lookup", async () => {
+  const db = await freshDb();
+  await insertEntries(db, "syn", "wordnet", [["big", ["large"]]]);
+  db.prepare("UPDATE entries SET payload = ? WHERE headword = 'big'").run(
+    '["lar',
+  );
+  assert.deepEqual(values(lookup(db, "big", "syn")), []);
+});
+
 test("kinds do not collide, and a rebuild replaces only its own kind", async () => {
   const db = await freshDb();
   await insertEntries(db, "syn", "wordnet", [["run", ["sprint"]]]);

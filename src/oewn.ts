@@ -9,6 +9,8 @@ import { insertEntries, setMeta } from "./db.ts";
 export const OEWN_URL =
   "https://en-word.net/static/english-wordnet-2024.xml.gz";
 export const OEWN_BYTES = 12_912_118;
+/** A stalled socket would otherwise leave the download spinning with no way out. */
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 /** Pinned: a re-cut upstream file must not silently build a different DB. */
 export const OEWN_SHA256 =
   "e1f633b0a93758cae34ea27c44c4dad310a8af2467b155f99dd6673af697e875";
@@ -36,9 +38,12 @@ const ENTITIES: Record<string, string> = {
 };
 
 export function unescapeXml(text: string): string {
-  return text.replace(/&(?:amp|apos|quot|lt|gt);|&#(\d+);/g, (match, code) =>
-    code ? String.fromCodePoint(Number(code)) : ENTITIES[match],
-  );
+  return text.replace(/&(?:amp|apos|quot|lt|gt);|&#(\d+);/g, (match, code) => {
+    if (!code) return ENTITIES[match];
+    const point = Number(code);
+    // fromCodePoint throws above the Unicode range, which would abort the ingest
+    return point <= 0x10ffff ? String.fromCodePoint(point) : match;
+  });
 }
 
 // DDL auto-commits, so a failed run leaves these behind: every table needs its DROP.
@@ -271,19 +276,27 @@ export async function ingestOewn(
   synonyms: number;
   pronunciations: number;
 }> {
-  const response = await fetch(OEWN_URL, { signal });
+  const deadline = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+  const response = await fetch(OEWN_URL, {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
   if (!response.ok || !response.body)
     throw new Error(`WordNet download failed (${response.status})`);
 
   // Buffered, not piped: a SHA-256 is only known after the last byte, so streaming
   // into the parser would mean parsing 13MB before knowing whether to trust it.
+  // Which is why the size is capped: the whole body lands in Raycast's heap before
+  // a single byte of it has been checked, so a redirect to something huge would be
+  // an out-of-memory crash. The pinned hash matches one file, of exactly one size.
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of Readable.fromWeb(
     response.body,
   ) as AsyncIterable<Buffer>) {
+    if ((bytes += chunk.length) > OEWN_BYTES)
+      throw new Error("WordNet download is larger than the expected file");
     chunks.push(chunk);
-    onBytes?.((bytes += chunk.length));
+    onBytes?.(bytes);
   }
   const archive = Buffer.concat(chunks);
 

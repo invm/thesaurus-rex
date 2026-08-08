@@ -171,8 +171,21 @@ export function lookup(
       (a, b) => SOURCE_ORDER.indexOf(a.source) - SOURCE_ORDER.indexOf(b.source),
     )
     .flatMap(({ source, payload }) =>
-      (JSON.parse(payload) as string[]).map((value) => ({ value, source })),
+      // a torn write survives the open but throws here, mid-render, where nothing
+      // catches it: one bad row should cost its own results, not the command
+      parsePayload(payload).map((value) => ({ value, source })),
     );
+}
+
+function parsePayload(payload: string): string[] {
+  try {
+    const values: unknown = JSON.parse(payload);
+    return Array.isArray(values)
+      ? values.filter((value): value is string => typeof value === "string")
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 function undoubleConsonant(stem: string): string | undefined {
