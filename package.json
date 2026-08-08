@@ -19,7 +19,8 @@
     "macOS"
   ],
   "categories": [
-    "Productivity"
+    "Productivity",
+    "Documentation"
   ],
   "license": "MIT",
   "commands": [
