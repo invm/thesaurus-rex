@@ -1,9 +1,7 @@
-// Glue between the SQLite store and the commands: what is installed, how to install it.
 import type { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { dbPath, getMeta, lookup, openDb, SOURCES } from "./db.ts";
-// type-only, so the erased import never hits Node's runtime resolver
 import type { Entry, Source } from "./db.ts";
 import { ingestOewn, OEWN_BYTES, splitDefinition } from "./oewn.ts";
 
@@ -17,18 +15,15 @@ function db(dir: string): DatabaseSync {
   return handle;
 }
 
-/** True once a dataset has actually finished importing — the file alone isn't enough. */
 export function hasOfflineData(dir: string): boolean {
   if (!existsSync(dbPath(dir))) return false;
   return getMeta(db(dir), "wordnet:synonyms") !== undefined;
 }
 
-/** Synset co-members — words WordNet says share a sense with this one. */
 export function offlineSynonyms(word: string, dir: string): Entry[] {
   return lookup(db(dir), word, "syn");
 }
 
-/** WordNet ships IPA for some lemmas — the header of the detail card. */
 export function offlinePronunciation(
   word: string,
   dir: string,
@@ -50,7 +45,6 @@ export function offlineDefinitions(
   });
 }
 
-/** Which dictionary answers which kind — drives the Manage Dictionaries list. */
 export const DICTIONARIES = [
   {
     source: "wordnet" as const,
@@ -66,7 +60,6 @@ export const DICTIONARIES = [
   },
 ];
 
-/** Per-dictionary row counts, so the list can show what is actually installed. */
 export function installedCounts(dir: string): Record<Source, number> {
   const handle = db(dir);
   const rows = handle
@@ -77,7 +70,6 @@ export function installedCounts(dir: string): Record<Source, number> {
   return counts;
 }
 
-/** What a full install downloads — a sum, so adding a dictionary updates it for free. */
 export const TOTAL_BYTES = DICTIONARIES.reduce((sum, d) => sum + d.bytes, 0);
 
 export async function downloadDatasets(
@@ -88,7 +80,6 @@ export async function downloadDatasets(
   return ingestOewn(db(dir), signal, onBytes);
 }
 
-/** Deleting the dictionaries deletes the DB, per #7. */
 export async function removeOfflineData(dir: string): Promise<void> {
   handle?.close();
   handle = undefined;

@@ -1,11 +1,8 @@
-// The download, with its progress toast — shared by Manage Dictionaries and the
-// empty search view, which is where people actually meet the extension first.
 import { showToast, Toast } from "@raycast/api";
 import { downloadDatasets, TOTAL_BYTES } from "./offline";
 
 const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
-/** Returns true once the dictionaries are installed, false if the download failed. */
 export async function downloadWithToast(dir: string): Promise<boolean> {
   const toast = await showToast({
     style: Toast.Style.Animated,

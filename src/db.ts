@@ -1,18 +1,14 @@
-// Offline store: one SQLite DB at environment.supportPath, per #7.
-// Dataset-agnostic — a dictionary is just another `source`, so adding one is data, not code.
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
 export type Kind = "syn" | "ant" | "def" | "pro";
 
-/** Every dictionary the store knows about, in the order results should be shown. */
 export const SOURCES = {
   wordnet: "Open English WordNet",
 } as const;
 
 export type Source = keyof typeof SOURCES;
 
-/** Display order, hoisted out of `lookup` — it is fixed at module load. */
 const SOURCE_ORDER = Object.keys(SOURCES) as Source[];
 
 export const DB_NAME = "offline.db";
@@ -36,16 +32,12 @@ export function openDb(path: string): DatabaseSync {
   return db;
 }
 
-/**
- * Two migrations, both aimed at never making the user re-download what still works.
- * A pre-`source` table can't be converted so it goes, but rows from a retired dictionary
- * are simply deleted and every other dictionary survives untouched.
- */
+/** Avoids a re-download: only a pre-`source` table has to be dropped. */
 function migrate(db: DatabaseSync): void {
   const columns = db.prepare("PRAGMA table_info(entries)").all() as {
     name: string;
   }[];
-  if (columns.length === 0) return; // fresh database, SCHEMA will create it
+  if (columns.length === 0) return;
 
   if (!columns.some((column) => column.name === "source")) {
     db.exec("DROP TABLE entries");
@@ -53,7 +45,6 @@ function migrate(db: DatabaseSync): void {
     return;
   }
 
-  // keys from before the wordnet: prefix — harmless, but nothing reads them
   db.exec(
     "DELETE FROM meta WHERE key LIKE 'oewn:%' OR key IN ('def:entries', 'ant:entries', 'wordnet:entries')",
   );
@@ -88,10 +79,6 @@ export function getMeta(db: DatabaseSync, key: string): string | undefined {
   return row?.value;
 }
 
-/**
- * Replaces every row of one kind from one source, in a single transaction — a download
- * that dies halfway rolls back and leaves the other kinds and dictionaries untouched.
- */
 export async function insertEntries(
   db: DatabaseSync,
   kind: Kind,
@@ -123,17 +110,11 @@ export async function insertEntries(
   return count;
 }
 
-/** One result, carrying the dictionary it came from so the UI can label the row. */
 export type Entry = { value: string; source: Source };
 
-// Longest suffix first, so "running" tries "runn" before "runnin" would ever match wrongly.
 const SUFFIXES = ["ings", "edly", "ing", "ies", "ied", "es", "ed", "ly", "s"];
 
-/**
- * Exact match across every dictionary, then a DB-validated suffix strip for inflected
- * forms (#7). Only strips when the shortened form actually exists, so "bus" never
- * becomes "bu". Sources come back in SOURCES order.
- */
+/** Strips inflections only when the stem is really in the DB, so "bus" stays "bus". */
 export function lookup(
   db: DatabaseSync,
   headword: string,
@@ -152,7 +133,6 @@ export function lookup(
     outer: for (const suffix of SUFFIXES) {
       if (!query.endsWith(suffix) || query.length - suffix.length < 3) continue;
       const stem = query.slice(0, -suffix.length);
-      // "running" -> "runn" is junk, but undoubling the consonant gives "run"
       for (const candidate of [
         stem,
         undoubleConsonant(stem),

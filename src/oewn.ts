@@ -1,5 +1,4 @@
-// Open English WordNet (CC BY 4.0) — offline antonyms and definitions.
-// WN-LMF XML, one element per line, so it streams through a line reader instead of a DOM.
+// Open English WordNet (CC BY 4.0). WN-LMF XML, one element per line.
 import { createHash } from "node:crypto";
 import { createGunzip } from "node:zlib";
 import { createInterface } from "node:readline";
@@ -10,16 +9,15 @@ import { insertEntries, setMeta } from "./db.ts";
 export const OEWN_URL =
   "https://en-word.net/static/english-wordnet-2024.xml.gz";
 export const OEWN_BYTES = 12_912_118;
-/** Pinned digest of the 2024 artifact — a re-cut file must not silently build a wrong DB. */
+/** Pinned: a re-cut upstream file must not silently build a different DB. */
 export const OEWN_SHA256 =
   "e1f633b0a93758cae34ea27c44c4dad310a8af2467b155f99dd6673af697e875";
 
-/** Definitions carry their part of speech for #11's POS accessory, tab-joined to stay a string. */
+/** Definitions are stored as `pos \t text \t example \t example`. */
 export const DEFINITION_SEPARATOR = "\t";
 
 const LEMMA = /<Lemma writtenForm="([^"]*)" partOfSpeech="([^"]*)"/;
-// attributes are not in a fixed order — `<Sense id=… subcat=… synset=…>` is common,
-// so id and synset are matched independently rather than as one adjacent pair
+// attribute order varies, so id and synset are matched independently
 const SENSE = /<Sense\b/;
 const SENSE_ID = /\bid="([^"]*)"/;
 const SENSE_SYNSET = /\bsynset="([^"]*)"/;
@@ -43,8 +41,7 @@ export function unescapeXml(text: string): string {
   );
 }
 
-// DDL auto-commits, so a mid-stream failure leaves these behind for the retry to hit —
-// every table gets a DROP, and DROP_STAGING lists the same five.
+// DDL auto-commits, so a failed run leaves these behind: every table needs its DROP.
 const STAGING = `
   DROP TABLE IF EXISTS stage_sense;
   DROP TABLE IF EXISTS stage_definition;
@@ -66,11 +63,7 @@ const DROP_STAGING = `
   DROP TABLE IF EXISTS stage_pronunciation;
 `;
 
-/**
- * Streams the XML into staging tables rather than JS maps — holding sense→lemma and
- * synset→definition in memory peaked at 481MB and blew Raycast's heap. SQLite does the
- * remembering; a relation pointing forward to a later sense is resolved by a join afterwards.
- */
+/** SQLite rather than JS maps: in memory this peaked at 481MB and blew Raycast's heap. */
 export async function stageOewn(
   db: DatabaseSync,
   lines: AsyncIterable<string> | Iterable<string>,
@@ -95,8 +88,7 @@ export async function stageOewn(
   let lemma = "";
   let pos = "";
   let synset = "";
-  // WordNet lists a word's senses commonest first (SemCor frequency), so file order
-  // is the relevance signal — SQLite's sort isn't stable, so it has to be recorded
+  // file order is WordNet's frequency ranking, and SQLite's sort isn't stable
   let ordinal = 0;
 
   db.exec("BEGIN");
@@ -127,7 +119,6 @@ export async function stageOewn(
         continue;
       }
       const definitionMatch = DEFINITION.exec(line);
-      // INSERT OR IGNORE keeps the first Definition per synset; later ones are alternate wordings
       if (definitionMatch && synset) {
         addDefinition.run(synset, unescapeXml(definitionMatch[1]).trim());
         continue;
@@ -137,7 +128,6 @@ export async function stageOewn(
         addExample.run(synset, unescapeXml(exampleMatch[1]).trim());
         continue;
       }
-      // Pronunciation sits inside a LexicalEntry, so it belongs to the current lemma
       const pronunciationMatch = PRONUNCIATION.exec(line);
       if (pronunciationMatch && lemma) {
         addPronunciation.run(lemma, unescapeXml(pronunciationMatch[1]).trim());
@@ -150,7 +140,6 @@ export async function stageOewn(
   }
 }
 
-/** Walks a lemma-ordered query and yields one row per lemma, holding only the current group. */
 function* grouped(
   rows: Iterable<{ lemma: string; value: string }>,
 ): Generator<[string, string[]]> {
@@ -167,8 +156,7 @@ function* grouped(
   if (current && values.length) yield [current, values];
 }
 
-// the example lookup is correlated per sense, so without these the build degrades to a
-// full scan of stage_example for each of ~300k senses
+// without these the correlated example lookup scans stage_example per sense (~300k)
 const STAGING_INDEXES = `
   CREATE INDEX IF NOT EXISTS stage_example_synset ON stage_example (synset);
   CREATE INDEX IF NOT EXISTS stage_sense_lemma ON stage_sense (lemma, ordinal);
@@ -177,7 +165,6 @@ const STAGING_INDEXES = `
   CREATE INDEX IF NOT EXISTS stage_antonym_lemma ON stage_antonym (lemma);
 `;
 
-/** Resolves the staged rows into `entries` and drops the staging tables. */
 export async function buildFromStaging(db: DatabaseSync): Promise<{
   definitions: number;
   antonyms: number;
@@ -211,11 +198,8 @@ export async function buildFromStaging(db: DatabaseSync): Promise<{
     grouped(definitionRows),
   );
 
-  // Words sharing a synset are genuine synonyms. Ranking them is the hard part:
-  // `ordinal` restarts at 0 for every part of speech (WordNet splits a word into one
-  // LexicalEntry per POS), so it cannot order the four zeroth senses of "down" against
-  // each other. Shared-synset count breaks that tie — "downward" shares the adverb and
-  // adjective senses, "john langdon down" shares one narrow noun sense.
+  // `ordinal` restarts per part of speech, so it can't rank the four zeroth senses of
+  // "down" against each other. Shared-synset count is the tie-break.
   const synonymRows = db
     .prepare(
       `SELECT a.lemma AS lemma, b.lemma AS value
@@ -264,12 +248,10 @@ export async function buildFromStaging(db: DatabaseSync): Promise<{
   );
 
   db.exec(DROP_STAGING);
-  // staging leaves ~25MB of free pages behind; VACUUM hands them back to the disk
   db.exec("VACUUM");
   return { definitions, antonyms, synonyms, pronunciations };
 }
 
-/** Splits a stored definition back into its POS tag, text and example sentences. */
 export function splitDefinition(entry: string): {
   pos: string;
   text: string;
@@ -293,11 +275,8 @@ export async function ingestOewn(
   if (!response.ok || !response.body)
     throw new Error(`WordNet download failed (${response.status})`);
 
-  // Buffered rather than piped straight into the parser: a SHA-256 is only known
-  // after the last byte, so parsing on the fly means ~13MB of unverified bytes go
-  // through the regexes and into staging before we learn whether the file was real.
-  // 13MB against an ingest that already peaks near 130MB buys "nothing untrusted
-  // reaches the parser", which is worth more than the memory.
+  // Buffered, not piped: a SHA-256 is only known after the last byte, so streaming
+  // into the parser would mean parsing 13MB before knowing whether to trust it.
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of Readable.fromWeb(
@@ -321,8 +300,6 @@ export async function ingestOewn(
   await stageOewn(db, lines);
   const counts = await buildFromStaging(db);
 
-  // one `wordnet:` prefix throughout, so db.migrate can drop a retired dictionary's
-  // meta with a single LIKE, and so no key claims to count more than it does
   setMeta(db, "wordnet:source", OEWN_URL);
   setMeta(db, "wordnet:downloaded", new Date().toISOString());
   setMeta(db, "wordnet:definitions", String(counts.definitions));

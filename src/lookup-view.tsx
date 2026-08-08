@@ -24,7 +24,6 @@ type Results = {
 
 const EMPTY: Results = { synonyms: [], antonyms: [], definitions: [] };
 
-/** Only definition rows carry a POS, which is what the detail pane branches on. */
 const isDefinition = (entry: Entry | Definition): entry is Definition =>
   "pos" in entry;
 
@@ -36,18 +35,14 @@ const POS_NAMES: Record<string, string> = {
   r: "adverb",
 };
 
-/** Collapsed section size: focused commands can afford more rows than the combined view. */
 const collapsedLimit = (kinds: Kind[]) => (kinds.length > 1 ? 3 : 25);
 
-// ponytail: lookups are local and sub-ms, so this is only to skip work mid-word.
-// Long enough to swallow a fast typist's next keystroke, short enough to feel instant.
+// ponytail: lookups are local and sub-ms; this only skips work mid-word.
 const DEBOUNCE_MS = 120;
 
-/** One view behind every command (#11) — the focused ones just narrow `kinds`. */
 export default function LookupView({ kinds }: { kinds: Kind[] }) {
   const dir = environment.supportPath;
   const [query, setQuery] = useState("");
-  // typing "start" would otherwise run five lookups; only the last one matters
   const [search, setSearch] = useState("");
   const [results, setResults] = useState<Results>(EMPTY);
   const [expanded, setExpanded] = useState<Kind[]>([]);
@@ -61,13 +56,11 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
     return () => clearTimeout(timer);
   }, [query]);
 
-  // `kinds` is a literal prop, so it is a new array every render — join it for the deps
+  // a literal prop is a new array every render, so join it for the deps
   const wanted = kinds.join(",");
 
   useEffect(() => {
-    // re-checked per search, not per render: Manage Dictionaries may have installed
-    // them since this view opened, and once installed the answer cannot change back
-    // without leaving the view
+    // per search, not per render: Manage Dictionaries may have installed them since
     const installed = hasData || hasOfflineData(dir);
     if (installed !== hasData) setHasData(installed);
     if (!installed) return;
@@ -95,7 +88,6 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
 
   const limit = collapsedLimit(kinds);
 
-  // Moby alone answers "run" with 1,061 words, which buried every other section (#11)
   const section = (
     kind: Kind,
     title: string,
@@ -117,7 +109,6 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
                 showingDetail
                   ? undefined
                   : [
-                      // a source with no POS gets no tag rather than an empty one
                       ...(definition?.pos
                         ? [
                             {
@@ -185,8 +176,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
               ? `Everything runs on this Mac, so the dictionaries have to come here first.\n\n${(TOTAL_BYTES / 1_000_000).toFixed(1)} MB, deletable any time from Manage Dictionaries.`
               : undefined
           }
-          // download only, and only when there is nothing installed — deleting stays
-          // behind its own command, where ⏎ cannot reach it by accident
+          // download only: deleting stays behind its own command, out of ⏎'s reach
           actions={
             !hasData ? (
               <ActionPanel>
@@ -203,7 +193,6 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
         />
       )}
 
-      {/* definitions first: knowing what the word means comes before alternatives */}
       {section("definitions", "Definitions", results.definitions)}
       {section("synonyms", "Synonyms", results.synonyms)}
       {section("antonyms", "Antonyms", results.antonyms)}
@@ -211,11 +200,6 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
   );
 }
 
-/**
- * A definition row shows itself in full, with its example sentences. A synonym or antonym
- * row shows what *that* word means, which is the question you actually have when reading
- * a list of alternatives.
- */
 function detailMarkdown(
   query: string,
   entry: Entry,
