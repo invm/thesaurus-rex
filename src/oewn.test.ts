@@ -3,9 +3,11 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { dbPath, lookup, openDb } from "./db.ts";
+import { gzipSync } from "node:zlib";
+import { dbPath, insertEntries, lookup, openDb } from "./db.ts";
 import {
   buildFromStaging,
+  ingestOewn,
   splitDefinition,
   stageOewn,
   unescapeXml,
@@ -174,6 +176,36 @@ test("staging tables are dropped once the entries are built", async () => {
     )
     .get() as { n: number };
   assert.equal(staged.n, 0);
+});
+
+test("a file that fails its hash never reaches the parser or the entries", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-hash-"));
+  const db = openDb(dbPath(dir));
+  await insertEntries(db, "syn", "wordnet", [["run", ["sprint"]]]);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(gzipSync(Buffer.from(FIXTURE)), { status: 200 });
+  try {
+    await assert.rejects(
+      () => ingestOewn(db),
+      /does not match the expected file/,
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  assert.deepEqual(
+    values(lookup(db, "run", "syn")),
+    ["sprint"],
+    "the installed dictionary is untouched",
+  );
+  const staged = db
+    .prepare(
+      "SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'stage_%'",
+    )
+    .get() as { n: number };
+  assert.equal(staged.n, 0, "nothing was staged, so nothing was parsed");
 });
 
 test("splitDefinition round-trips the POS tag and examples", () => {

@@ -293,28 +293,32 @@ export async function ingestOewn(
   if (!response.ok || !response.body)
     throw new Error(`WordNet download failed (${response.status})`);
 
-  const compressed = Readable.fromWeb(response.body);
-  const digest = createHash("sha256");
+  // Buffered rather than piped straight into the parser: a SHA-256 is only known
+  // after the last byte, so parsing on the fly means ~13MB of unverified bytes go
+  // through the regexes and into staging before we learn whether the file was real.
+  // 13MB against an ingest that already peaks near 130MB buys "nothing untrusted
+  // reaches the parser", which is worth more than the memory.
+  const chunks: Buffer[] = [];
   let bytes = 0;
-  compressed.on("data", (chunk: Buffer) => {
-    digest.update(chunk);
+  for await (const chunk of Readable.fromWeb(
+    response.body,
+  ) as AsyncIterable<Buffer>) {
+    chunks.push(chunk);
     onBytes?.((bytes += chunk.length));
-  });
-  const lines = createInterface({
-    input: compressed.pipe(createGunzip()),
-    crlfDelay: Infinity,
-  });
+  }
+  const archive = Buffer.concat(chunks);
 
-  await stageOewn(db, lines);
-  // checked between staging and build: the entries table still holds the previous
-  // dataset at this point, so a bad download changes nothing the user can see
-  const actual = digest.digest("hex");
-  if (actual !== OEWN_SHA256) {
-    db.exec(DROP_STAGING);
+  const actual = createHash("sha256").update(archive).digest("hex");
+  if (actual !== OEWN_SHA256)
     throw new Error(
       `WordNet download does not match the expected file (sha256 ${actual})`,
     );
-  }
+
+  const lines = createInterface({
+    input: Readable.from(archive).pipe(createGunzip()),
+    crlfDelay: Infinity,
+  });
+  await stageOewn(db, lines);
   const counts = await buildFromStaging(db);
 
   // one `wordnet:` prefix throughout, so db.migrate can drop a retired dictionary's
