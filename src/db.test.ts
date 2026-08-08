@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -146,6 +146,17 @@ test("a pre-source database is dropped rather than failing every insert", async 
   // and the new shape works, which is what actually broke
   await insertEntries(db, "syn", "wordnet", [["run", ["sprint"]]]);
   assert.deepEqual(values(lookup(db, "run", "syn")), ["sprint"]);
+});
+
+test("a corrupt database is binned rather than crashing every command", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-corrupt-"));
+  const path = dbPath(dir);
+  await writeFile(path, "this is not a database at all".repeat(50));
+
+  const db = openDb(path);
+  assert.deepEqual(lookup(db, "run", "syn"), [], "starts empty");
+  await insertEntries(db, "syn", "wordnet", [["run", ["sprint"]]]);
+  assert.deepEqual(values(lookup(db, "run", "syn")), ["sprint"], "and works");
 });
 
 test("meta survives and overwrites", async () => {

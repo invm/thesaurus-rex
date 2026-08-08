@@ -48,6 +48,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
   const [expanded, setExpanded] = useState<Kind[]>([]);
   const [showingDetail, setShowingDetail] = useState(false);
   const [hasData, setHasData] = useState(() => hasOfflineData(dir));
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => setExpanded([]), [query]);
 
@@ -157,6 +158,7 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
 
   return (
     <List
+      isLoading={downloading}
       isShowingDetail={showingDetail && !empty}
       onSearchTextChange={setQuery}
       searchBarPlaceholder={`Search ${kinds.join(", ")}…`}
@@ -183,9 +185,11 @@ export default function LookupView({ kinds }: { kinds: Kind[] }) {
                 <Action
                   title="Download Dictionaries"
                   icon={Icon.Download}
-                  onAction={async () =>
-                    setHasData(await downloadWithToast(dir))
-                  }
+                  onAction={async () => {
+                    setDownloading(true);
+                    setHasData(await downloadWithToast(dir));
+                    setDownloading(false);
+                  }}
                 />
               </ActionPanel>
             ) : undefined

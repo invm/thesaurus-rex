@@ -4,7 +4,7 @@ name: Dictionary hash
 
 on:
   schedule:
-    - cron: "17 6 * * 1" # Mondays, off the hour to avoid the GitHub rush
+    - cron: "17 6 * * *" # daily, off the hour to avoid the GitHub rush
   workflow_dispatch:
 
 jobs:

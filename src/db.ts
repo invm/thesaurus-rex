@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 export type Kind = "syn" | "ant" | "def" | "pro";
@@ -25,11 +26,30 @@ const SCHEMA = `
 `;
 
 export function openDb(path: string): DatabaseSync {
+  try {
+    return prepareDb(path);
+  } catch (error) {
+    // A half-written file would otherwise throw on open and take every command with
+    // it, unrecoverably from inside Raycast. The DB is a rebuildable cache, so the
+    // safe move is to bin it and let the empty view offer the download again.
+    if (!isCorrupt(error)) throw error;
+    for (const suffix of ["", "-wal", "-shm"])
+      rmSync(path + suffix, { force: true });
+    return prepareDb(path);
+  }
+}
+
+function prepareDb(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL");
   migrate(db);
   db.exec(SCHEMA);
   return db;
+}
+
+function isCorrupt(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not a database|malformed|corrupt|encrypted/i.test(message);
 }
 
 /** Avoids a re-download: only a pre-`source` table has to be dropped. */
