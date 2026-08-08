@@ -1,4 +1,6 @@
-// Regenerates the command icons: node assets/build-icons.mjs
+// Regenerates every icon in assets/: npm run icons
+//
+// Kept out of assets/ because that directory ships inside the extension bundle.
 //
 // qlmanage is the only SVG rasteriser macOS ships, and it always composites onto
 // opaque white. So each glyph is drawn in black, and the alpha channel is recovered
@@ -128,7 +130,7 @@ function encode(width, height, rgba) {
   ]);
 }
 
-const assets = fileURLToPath(new URL(".", import.meta.url));
+const assets = fileURLToPath(new URL("../assets/", import.meta.url));
 const work = mkdtempSync(join(tmpdir(), "trex-icons-"));
 
 for (const [name, glyph] of Object.entries(GLYPHS)) {
