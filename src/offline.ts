@@ -80,34 +80,31 @@ export function installedCounts(dir: string): Record<Source, number> {
 
 export const TOTAL_BYTES = DICTIONARIES.reduce((sum, d) => sum + d.bytes, 0);
 
-export class InstallRunningError extends Error {
-  constructor() {
-    super("A dictionary download is already running");
-  }
-}
-
-export function clearInstallLock(dir: string): void {
-  releaseInstallLock(db(dir));
-}
-
 export async function downloadDatasets(
   dir: string,
   onBytes?: (bytes: number) => void,
   signal?: AbortSignal,
 ): Promise<{ synonyms: number; antonyms: number; definitions: number }> {
-  const handle = db(dir);
-  if (!acquireInstallLock(handle)) throw new InstallRunningError();
+  if (!acquireInstallLock(dir))
+    throw new Error("A dictionary download is already running");
   try {
-    return await ingestOewn(handle, signal, onBytes);
+    return await ingestOewn(db(dir), signal, onBytes);
   } finally {
-    releaseInstallLock(handle);
+    releaseInstallLock(dir);
   }
 }
 
 export async function removeOfflineData(dir: string): Promise<void> {
-  handle?.close();
-  handle = undefined;
-  for (const suffix of ["", "-wal", "-shm"]) {
-    await rm(dbPath(dir) + suffix, { force: true });
+  if (!acquireInstallLock(dir))
+    throw new Error("A dictionary download is already running");
+  try {
+    handle?.close();
+    handle = undefined;
+    const path = dbPath(dir);
+    for (const suffix of ["-wal", "-shm", ""]) {
+      await rm(path + suffix, { force: true });
+    }
+  } finally {
+    releaseInstallLock(dir);
   }
 }

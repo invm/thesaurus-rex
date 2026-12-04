@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { rmSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 export type Kind = "syn" | "ant" | "def" | "pro";
@@ -195,33 +195,115 @@ function undoubleConsonant(stem: string): string | undefined {
     : undefined;
 }
 
-const LOCK_KEY = "install:lock";
-/** Longer than the download timeout plus a build, so a real install is never evicted. */
-const LOCK_STALE_MS = 15 * 60_000;
+const INSTALL_LOCK = "offline.install.lock";
+const heldLocks = new Map<string, DatabaseSync>();
+
+export function installLockPath(dir: string): string {
+  return join(dir, INSTALL_LOCK);
+}
 
 /**
  * Every command runs in its own process against one database, so two of them can start
  * an install at the same time — same file, same fixed staging table names. The winner
- * proceeds; the loser is told rather than left to collide over SQLite locks. A lock left
- * behind by a crash expires.
+ * proceeds; the loser is told rather than left to collide over SQLite locks.
+ *
+ * Sibling of the database, not a row in it: deletion unlinks the db, and a lock that
+ * lived there would vanish with the first `rm`. The holder is an open write
+ * transaction: a crash drops it. Reclaiming leftover junk re-checks before moving
+ * the file, and puts it back if the inode is already locked, so two reclaimers
+ * cannot both delete a live replacement and create a second lock.
  */
-export function acquireInstallLock(db: DatabaseSync): boolean {
-  db.exec("BEGIN IMMEDIATE");
+export function acquireInstallLock(dir: string): boolean {
+  const path = installLockPath(dir);
+  if (heldLocks.has(path)) return false;
   try {
-    const held = Number(getMeta(db, LOCK_KEY) ?? 0);
-    if (held && Date.now() - held < LOCK_STALE_MS) {
-      db.exec("COMMIT");
-      return false;
-    }
-    setMeta(db, LOCK_KEY, String(Date.now()));
-    db.exec("COMMIT");
-    return true;
+    return adoptLock(path);
   } catch (error) {
-    db.exec("ROLLBACK");
+    if (isBusy(error)) return false;
+    if (!isCorrupt(error)) throw error;
+    return reclaimCorrupt(path);
+  }
+}
+
+function adoptLock(path: string): boolean {
+  heldLocks.set(path, beginLock(path));
+  return true;
+}
+
+function tryAdopt(path: string): boolean {
+  try {
+    return adoptLock(path);
+  } catch (error) {
+    if (isBusy(error)) return false;
     throw error;
   }
 }
 
-export function releaseInstallLock(db: DatabaseSync): void {
-  db.prepare("DELETE FROM meta WHERE key = ?").run(LOCK_KEY);
+function reclaimCorrupt(path: string): boolean {
+  try {
+    return adoptLock(path);
+  } catch (error) {
+    if (isBusy(error)) return false;
+    if (!isCorrupt(error)) throw error;
+  }
+
+  const stale = `${path}.${process.pid}.stale`;
+  try {
+    renameSync(path, stale);
+  } catch (move) {
+    const code = (move as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return tryAdopt(path);
+    if (code === "EBUSY" || code === "EPERM" || code === "EACCES") return false;
+    throw move;
+  }
+
+  try {
+    // Probe the inode we moved. Busy means we took a live lock off the
+    // well-known path; put it back and give up.
+    const db = beginLock(stale);
+    db.close();
+    try {
+      renameSync(stale, path);
+    } catch {
+      rmSync(stale, { force: true });
+    }
+    return tryAdopt(path);
+  } catch (error) {
+    if (isBusy(error)) {
+      try {
+        renameSync(stale, path);
+      } catch {
+        /* the holder still has the inode */
+      }
+      return false;
+    }
+    if (!isCorrupt(error)) throw error;
+    rmSync(stale, { force: true });
+    return tryAdopt(path);
+  }
+}
+
+function beginLock(path: string): DatabaseSync {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout = 0");
+    db.exec("BEGIN IMMEDIATE");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function isBusy(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /database is locked|database table is locked/i.test(message);
+}
+
+export function releaseInstallLock(dir: string): void {
+  const path = installLockPath(dir);
+  const db = heldLocks.get(path);
+  if (!db) return;
+  heldLocks.delete(path);
+  db.close();
 }
