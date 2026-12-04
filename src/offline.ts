@@ -80,14 +80,23 @@ export function installedCounts(dir: string): Record<Source, number> {
 
 export const TOTAL_BYTES = DICTIONARIES.reduce((sum, d) => sum + d.bytes, 0);
 
+export class InstallRunningError extends Error {
+  constructor() {
+    super("A dictionary download is already running");
+  }
+}
+
+export function clearInstallLock(dir: string): void {
+  releaseInstallLock(db(dir));
+}
+
 export async function downloadDatasets(
   dir: string,
   onBytes?: (bytes: number) => void,
   signal?: AbortSignal,
 ): Promise<{ synonyms: number; antonyms: number; definitions: number }> {
   const handle = db(dir);
-  if (!acquireInstallLock(handle))
-    throw new Error("A dictionary download is already running");
+  if (!acquireInstallLock(handle)) throw new InstallRunningError();
   try {
     return await ingestOewn(handle, signal, onBytes);
   } finally {
