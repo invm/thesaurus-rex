@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +10,7 @@ import {
   dbPath,
   getMeta,
   insertEntries,
+  installLockPath,
   lookup,
   openDb,
   releaseInstallLock,
@@ -178,15 +180,64 @@ test("meta survives and overwrites", async () => {
   assert.equal(getMeta(db, "syn:source"), "https://example.test/b");
 });
 
-test("only one install holds the lock, and a stale one is taken over", async () => {
-  const db = await freshDb();
-  assert.equal(acquireInstallLock(db), true);
-  assert.equal(acquireInstallLock(db), false, "a second install is refused");
+test("only one install holds the lock, and a dropped connection is taken over", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-lock-"));
+  assert.equal(acquireInstallLock(dir), true);
+  assert.equal(acquireInstallLock(dir), false, "a second install is refused");
 
-  releaseInstallLock(db);
-  assert.equal(acquireInstallLock(db), true, "released, so free again");
+  const other = new DatabaseSync(installLockPath(dir));
+  other.exec("PRAGMA busy_timeout = 0");
+  assert.throws(
+    () => other.exec("BEGIN IMMEDIATE"),
+    /database is locked/,
+    "another connection cannot take a write lock while it is held",
+  );
+  other.close();
 
-  // a crash mid-install leaves the row behind: it expires rather than blocking forever
-  setMeta(db, "install:lock", String(Date.now() - 16 * 60_000));
-  assert.equal(acquireInstallLock(db), true, "stale lock taken over");
+  releaseInstallLock(dir);
+  assert.equal(acquireInstallLock(dir), true, "released, so free again");
+  releaseInstallLock(dir);
+
+  // a crash mid-install closes the connection: the OS drops the lock
+  const crashed = new DatabaseSync(installLockPath(dir));
+  crashed.exec("PRAGMA busy_timeout = 0");
+  crashed.exec("BEGIN IMMEDIATE");
+  crashed.close();
+  assert.equal(
+    acquireInstallLock(dir),
+    true,
+    "closed connection releases the lock",
+  );
+  releaseInstallLock(dir);
+
+  await writeFile(installLockPath(dir), "12345");
+  assert.equal(
+    acquireInstallLock(dir),
+    true,
+    "leftover non-db lock is replaced",
+  );
+  assert.equal(
+    existsSync(`${installLockPath(dir)}.${process.pid}.stale`),
+    false,
+    "junk is discarded, not left beside a live lock",
+  );
+  releaseInstallLock(dir);
+});
+
+test("unlinking the database does not drop the install lock", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "trex-lock-unlink-"));
+  const path = dbPath(dir);
+  openDb(path).close();
+  assert.equal(acquireInstallLock(dir), true);
+
+  await rm(path, { force: true });
+  await rm(path + "-wal", { force: true });
+  await rm(path + "-shm", { force: true });
+
+  assert.equal(
+    acquireInstallLock(dir),
+    false,
+    "lock lives beside the database, so deletion cannot drop it",
+  );
+  releaseInstallLock(dir);
 });
